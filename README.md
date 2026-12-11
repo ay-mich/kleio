@@ -1,6 +1,7 @@
 # Kleio
 
 [![CI](https://github.com/ay-mich/kleio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ay-mich/kleio/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/kleio-cli.svg)](https://pypi.org/project/kleio-cli/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
 [![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/kleio/blob/v0.1.0/LICENSE)
 
@@ -22,15 +23,15 @@ Start with the whole account, check a project's monthly trends, then trace refer
 
 ## Install
 
-You'll need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), Git and a GitHub account with access to repository traffic. To install from the repository and sign in with [GitHub CLI](https://cli.github.com/), run these commands in Terminal or PowerShell.
+Use Python 3.11 or newer and a GitHub account with access to repository traffic. Install [kleio-cli from PyPI](https://pypi.org/project/kleio-cli/) with [uv](https://docs.astral.sh/uv/) and sign in with [GitHub CLI](https://cli.github.com/). Skip the login if you're already signed in.
 
 ```sh
-uv tool install git+https://github.com/ay-mich/kleio.git
+uv tool install kleio-cli
 gh auth login --hostname github.com
 kleio
 ```
 
-Already signed in? Skip the login. From a local checkout, use `uv tool install .` instead of the Git URL. The command is `kleio` and the Python distribution is `kleio-cli`. The package named `kleio` on PyPI is unrelated.
+You can also use `pipx install kleio-cli` or `python -m pip install kleio-cli` inside a virtual environment. The command is `kleio`. The PyPI package named `kleio` is unrelated.
 
 Kleio discovers public repositories owned by your personal account and skips the profile repository. The first run collects data. Subsequent runs use the local snapshot for six hours. Run `kleio --refresh` after switching accounts or to update immediately.
 
