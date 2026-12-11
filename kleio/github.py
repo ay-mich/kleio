@@ -3,23 +3,44 @@
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import httpx
+
+
+def gh_executable():
+    """Resolve gh on an absolute PATH, avoiding Windows implicit cwd lookup."""
+    name = "gh.exe" if os.name == "nt" else "gh"
+    for directory in os.get_exec_path():
+        base = Path(directory)
+        if base.is_absolute() and base != Path.cwd():
+            program = base / name
+            if program.is_file() and os.access(program, os.X_OK):
+                return str(program)
+    return None
 
 
 def connect():
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
+        gh = gh_executable()
+        if not gh:
+            raise RuntimeError("Install GitHub CLI or set GH_TOKEN.")
         try:
             token = subprocess.check_output(
-                ["gh", "auth", "token", "--hostname", "github.com"],
+                [gh, "auth", "token", "--hostname", "github.com"],
                 text=True,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
             ).strip()
         except (OSError, subprocess.SubprocessError):
             raise RuntimeError("Sign in with gh auth login or set GH_TOKEN.") from None
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        raise RuntimeError(
+            "Invalid GitHub credential. Check gh auth status or your token."
+        )
     return httpx.Client(
+        follow_redirects=False,
         base_url="https://api.github.com",
         headers={
             "Authorization": f"Bearer {token}",
@@ -35,8 +56,13 @@ def get(client, path, **params):
         if params.pop("dated", False)
         else {}
     )
-    response = client.get(path, params=params, headers=headers)
-    if response.is_error:
+    try:
+        response = client.get(path, params=params, headers=headers)
+    except httpx.HTTPError:
+        raise RuntimeError(
+            "Could not reach GitHub. Check your connection and retry."
+        ) from None
+    if not response.is_success:
         hint = {
             401: "Check GitHub credentials.",
             403: "Check permissions and API rate limits.",
@@ -45,7 +71,6 @@ def get(client, path, **params):
         raise RuntimeError(
             f"GitHub {response.status_code} for {path}. {hint.get(response.status_code, 'Try again later.')}"
         )
-    response.raise_for_status()
     return [] if response.status_code == 204 else response.json()
 
 

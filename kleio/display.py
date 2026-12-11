@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 from datetime import date, datetime, timedelta
 
 from rich import box
@@ -19,6 +20,18 @@ LABELS = {
     "forks": "Forks",
     "watchers": "Watching",
 }
+
+
+def clean(value):
+    """Keep untrusted labels on one line and remove terminal control characters."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", value)
+
+
+def csv_value(value):
+    if not isinstance(value, str):
+        return value
+    value = clean(value)
+    return "'" + value if value.lstrip().startswith(("=", "-", "+", "@")) else value
 
 
 def num(n):
@@ -55,7 +68,7 @@ def table(console, fields, rows):
             overflow="fold",
         )
     for row in rows:
-        t.add_row(*(v if isinstance(v, Text) else Text(num(v)) for v in row))
+        t.add_row(*(v if isinstance(v, Text) else Text(clean(num(v))) for v in row))
     console.print(t)
 
 
@@ -75,15 +88,7 @@ def export(data, fmt):
     writer.writeheader()
     for row in data.get("detail", data["projects"]):
         record = {**data, **row}
-        writer.writerow(
-            {
-                k: "'" + v
-                if isinstance(v, str) and v.startswith(("=", "-", "+", "@", "\t", "\r"))
-                else v
-                for k, v in record.items()
-                if k in fields
-            }
-        )
+        writer.writerow({k: csv_value(v) for k, v in record.items() if k in fields})
     return stream.getvalue().rstrip()
 
 

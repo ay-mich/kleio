@@ -1,12 +1,24 @@
 import json
+import os
 import sqlite3
 from datetime import timedelta
 
 
 def database(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise RuntimeError("Refusing to use a symlink as the history database.")
+    try:
+        path.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        pass
+    if os.name == "posix":
+        info = path.stat()
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or not path.is_file():
+            raise RuntimeError("History requires a regular file owned by this user.")
+        path.chmod(0o600)
     db = sqlite3.connect(path, timeout=15)
-    path.chmod(0o600)
+    db.execute("PRAGMA trusted_schema=OFF")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS latest (singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, stamp TEXT, payload TEXT);
     CREATE TABLE IF NOT EXISTS traffic (owner TEXT, repo INTEGER, day TEXT, views INTEGER, visitors INTEGER, clones INTEGER, cloners INTEGER, PRIMARY KEY(owner,repo,day));
@@ -57,16 +69,19 @@ def report(db, snapshot, days, today, repo=None):
     rows = []
     for p in projects:
         key = (owner, p["id"], start)
-        daily = {
-            day: {"views": v, "visitors": u, "clones": c, "cloners": k}
-            for day, v, u, c, k in db.execute(
-                "SELECT day,views,visitors,clones,cloners FROM traffic WHERE owner=? AND repo=? AND day>=? ORDER BY day",
-                key,
-            )
-        }
+        daily = (
+            {}
+            if days is None
+            else {
+                day: {"views": v, "visitors": u, "clones": c, "cloners": k}
+                for day, v, u, c, k in db.execute(
+                    "SELECT day,views,visitors,clones,cloners FROM traffic WHERE owner=? AND repo=? AND day>=? ORDER BY day",
+                    key,
+                )
+            }
+        )
         if days is None:
             # Use GitHub's own window, even when the last reported date lags today.
-            daily = {}
             for m, u in [("views", "visitors"), ("clones", "cloners")]:
                 for point in p[m][m]:
                     daily.setdefault(point["timestamp"][:10], {}).update(

@@ -5,6 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from json import JSONDecodeError
 from pathlib import Path
 
 import httpx
@@ -26,7 +27,7 @@ def choose(options, default=None):
 
 
 def read(db, refresh, days, repo, kind):
-    snap = history.load(db)
+    snap = None if refresh else history.load(db)
     stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(
         hours=6
     )
@@ -86,6 +87,16 @@ def read(db, refresh, days, repo, kind):
     return data
 
 
+def data_home():
+    default = Path.home() / ".local" / "share" / "kleio"
+    if os.name == "nt":
+        default = (
+            Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+            / "Kleio"
+        )
+    return Path(os.getenv("KLEIO_HOME") or default).expanduser().resolve()
+
+
 @app.command()
 def main(
     repo: str = typer.Argument(
@@ -120,7 +131,7 @@ def main(
     no_color: bool = typer.Option(False, "--no-color"),
 ):
     """Kleio · GitHub traffic and local history. Periods use UTC calendar days."""
-    home = Path(os.getenv("KLEIO_HOME", "~/.local/share/kleio")).expanduser().resolve()
+    home = data_home()
     console = Console(
         color_system=None if no_color or "NO_COLOR" in os.environ else "auto",
         highlight=False,
@@ -171,6 +182,12 @@ def main(
                 if not watch:
                     break
                 time.sleep(300)
+    except (KeyError, JSONDecodeError):
+        print(
+            "kleio: invalid GitHub or cached data. Retry with --refresh.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(1) from None
     except KeyboardInterrupt:
         return
     except (
