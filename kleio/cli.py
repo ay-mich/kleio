@@ -1,0 +1,188 @@
+import os
+import sqlite3
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import typer
+from rich.console import Console
+
+from . import github, history
+from .display import export, render
+from .schedule import schedule as configure
+
+app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+
+
+def choose(options, default=None):
+    chosen = [key for key, value in options.items() if value]
+    if len(chosen) > 1:
+        raise RuntimeError("Choose one period, one view and one output format.")
+    return chosen[0] if chosen else default
+
+
+def read(db, refresh, days, repo, kind):
+    snap = history.load(db)
+    stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(
+        hours=6
+    )
+    if refresh or not snap or stale:
+        try:
+            with github.connect() as client:
+                owner, projects = github.collect(client)
+                history.save(db, owner, projects, datetime.now(UTC))
+        except (httpx.HTTPError, RuntimeError, ValueError):
+            if refresh or not snap:
+                raise
+            print(
+                "kleio: refresh failed, showing the last saved snapshot.",
+                file=sys.stderr,
+            )
+        snap = history.load(db)
+    data = history.report(db, snap, days, datetime.now(UTC).date(), repo)
+    raw = {p["name"]: p for p in snap[2]}
+    if len(data["projects"]) == 1 and not kind:
+        for key in ["paths", "referrers"]:
+            data[key] = raw[data["projects"][0]["name"]][key]
+    if kind in ("people", "releases", "popular", "referrers"):
+        data["detail"] = []
+        live = kind in ("people", "releases")
+        data["scope"] = "Current GitHub data" if live else "GitHub 14 days"
+        data["columns"] = {
+            "people": ["account", "activity"],
+            "releases": ["release", "downloads"],
+            "popular": ["path", "count", "uniques"],
+            "referrers": ["referrer", "count", "uniques"],
+        }[kind]
+        since = None
+        if kind == "people" and days:
+            since = (datetime.now(UTC).date() - timedelta(days=days - 1)).isoformat()
+            data["columns"].append("date")
+            data["scope"] = "Current stars and forks since " + since
+        if live:
+            with github.connect() as client, ThreadPoolExecutor(4) as pool:
+
+                def fetch(r):
+                    return [
+                        {"name": r["name"], **item}
+                        for item in github.details(
+                            client, data["owner"], r["name"], kind, since
+                        )
+                    ]
+
+                for items in pool.map(fetch, data["projects"]):
+                    data["detail"].extend(items)
+            data["synced"] = datetime.now(UTC).isoformat()
+            if not days:
+                data["period"] = "Current"
+        else:
+            for r in data["projects"]:
+                for item in raw[r["name"]]["paths" if kind == "popular" else kind]:
+                    data["detail"].append({"name": r["name"], **item})
+    return data
+
+
+@app.command()
+def main(
+    repo: str = typer.Argument(
+        None, help="Project name. Omit for your public portfolio."
+    ),
+    today: bool = typer.Option(False, "--today", help="Today in UTC"),
+    week: bool = typer.Option(False, "--week", help="Last 7 calendar days"),
+    month: bool = typer.Option(False, "--month", help="Last 30 calendar days"),
+    year: bool = typer.Option(False, "--year", help="Last 365 calendar days"),
+    all_time: bool = typer.Option(False, "--all-time", help="All recorded days"),
+    trends: bool = typer.Option(False, "--trends", help="Daily activity by project"),
+    people: bool = typer.Option(
+        False, "--people", help="Public engagement, never visitor identities."
+    ),
+    clones: bool = typer.Option(False, "--clones", help="Clone activity"),
+    visitors: bool = typer.Option(False, "--visitors", help="Page views and visitors"),
+    stars: bool = typer.Option(False, "--stars", help="Stars, forks and watchers"),
+    referrers: bool = typer.Option(False, "--referrers", help="Top referring sites"),
+    popular: bool = typer.Option(False, "--popular", help="Most viewed pages"),
+    releases: bool = typer.Option(False, "--releases", help="Release asset downloads"),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Collect fresh data before displaying."
+    ),
+    sync: bool = typer.Option(False, "--sync", help="Collect all projects silently."),
+    schedule: str = typer.Option(None, help="macOS: hourly, 6h, daily, status or off."),
+    watch: bool = typer.Option(
+        False, "--watch", help="Refresh every five minutes until Ctrl-C."
+    ),
+    json: bool = typer.Option(False, "--json"),
+    csv: bool = typer.Option(False, "--csv"),
+    output: str = typer.Option(None, "--export", metavar="json|csv"),
+    no_color: bool = typer.Option(False, "--no-color"),
+):
+    """Kleio · GitHub traffic and local history. Periods use UTC calendar days."""
+    home = Path(os.getenv("KLEIO_HOME", "~/.local/share/kleio")).expanduser().resolve()
+    console = Console(
+        color_system=None if no_color or "NO_COLOR" in os.environ else "auto",
+        highlight=False,
+    )
+    try:
+        days = choose({1: today, 7: week, 30: month, 365: year, 0: all_time})
+        kind = choose(
+            {
+                "trends": trends,
+                "people": people,
+                "clones": clones,
+                "visitors": visitors,
+                "stars": stars,
+                "referrers": referrers,
+                "popular": popular,
+                "releases": releases,
+            }
+        )
+        fmt = choose({"json": json, "csv": csv}, output)
+        if (
+            (output and (json or csv))
+            or fmt not in (None, "json", "csv")
+            or (watch and fmt)
+        ):
+            raise RuntimeError("Use one of --json or --csv without --watch.")
+        if schedule is not None:
+            if any([repo, kind, days is not None, watch, refresh, sync, fmt]):
+                raise RuntimeError("Use --schedule on its own.")
+            console.print(configure(schedule, home), markup=False)
+            return
+        if sync and any([repo, kind, days is not None, watch, fmt]):
+            raise RuntimeError("Use --sync on its own.")
+        if days is not None and kind in ("releases", "popular", "referrers"):
+            raise RuntimeError(
+                "GitHub does not provide selectable traffic periods for this view. Omit the period."
+            )
+        with closing(history.database(home / "kleio.db")) as db:
+            while True:
+                data = read(db, refresh or watch or sync, days, repo, kind)
+                if sync:
+                    return
+                if fmt:
+                    typer.echo(export(data, fmt))
+                else:
+                    if watch and console.is_terminal:
+                        console.clear()
+                    render(console, data, kind)
+                if not watch:
+                    break
+                time.sleep(300)
+    except KeyboardInterrupt:
+        return
+    except (
+        RuntimeError,
+        OSError,
+        httpx.HTTPError,
+        ValueError,
+        sqlite3.Error,
+    ) as e:
+        print(f"kleio: {e}", file=sys.stderr)
+        raise typer.Exit(1) from None
+
+
+if __name__ == "__main__":
+    app()

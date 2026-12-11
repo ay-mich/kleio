@@ -1,0 +1,16 @@
+[project]
+name = "kleio"
+version = "0.1.0"
+description = "GitHub repository traffic and local history in your terminal"
+requires-python = ">=3.11"
+dependencies = ["typer>=0.16", "rich>=14", "httpx>=0.28"]
+
+[project.scripts]
+kleio = "kleio.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
