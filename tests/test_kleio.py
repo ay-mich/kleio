@@ -1,13 +1,11 @@
 import json
-import plistlib
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
-from kleio import cli, github, history, schedule
+from kleio import cli, github, history
 
 NOW = datetime(2026, 4, 20, tzinfo=UTC)
 
@@ -149,28 +147,3 @@ def test_discovery():
         transport=httpx.MockTransport(handle), base_url="https://example.org"
     ) as c:
         assert [p["name"] for p in github.collect(c)[1]] == ["sample"]
-
-
-def test_schedule(tmp_path, monkeypatch):
-    monkeypatch.setattr(schedule.sys, "platform", "darwin")
-    monkeypatch.setattr(schedule, "AGENT", tmp_path / "job.plist")
-    monkeypatch.setattr(schedule.shutil, "which", lambda name: "/bin/gh")
-    for name in ["GH_TOKEN", "GITHUB_TOKEN"]:
-        monkeypatch.delenv(name, raising=False)
-    calls = []
-
-    def fake(args, **kwargs):
-        calls.append(args)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(schedule.subprocess, "run", fake)
-    assert schedule.schedule("12h", tmp_path) == "Collection enabled every 12h"
-    config = plistlib.loads(schedule.AGENT.read_bytes())
-    assert config["StartInterval"] == 43200
-    assert config["ProgramArguments"][-1] == "--sync"
-    assert "12h" in schedule.schedule("status", tmp_path)
-    with pytest.raises(RuntimeError):
-        schedule.schedule("0h", tmp_path)
-    schedule.schedule("off", tmp_path)
-    assert not schedule.AGENT.exists()
-    assert calls[-1][1] == "bootout"

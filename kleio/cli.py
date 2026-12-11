@@ -121,7 +121,9 @@ def main(
         False, "--refresh", help="Collect fresh data before displaying."
     ),
     sync: bool = typer.Option(False, "--sync", help="Collect all projects silently."),
-    schedule: str = typer.Option(None, help="macOS: hourly, 6h, daily, status or off."),
+    schedule: str = typer.Option(
+        None, help="macOS and Windows · hourly, 6h, daily, status or off."
+    ),
     watch: bool = typer.Option(
         False, "--watch", help="Refresh every five minutes until Ctrl-C."
     ),
