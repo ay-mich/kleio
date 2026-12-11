@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 — 2026-12-12
+
 - Compare public GitHub projects in a terminal dashboard with sparklines, traffic history and project details.
 - Inspect referrals, popular pages, public engagement and release downloads.
 - Keep daily history in SQLite and export reports as JSON or CSV.
