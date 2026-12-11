@@ -1,0 +1,98 @@
+# Kleio
+
+[![CI](https://github.com/ay-mich/kleio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ay-mich/kleio/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
+[![License MIT](https://img.shields.io/badge/license-MIT-168b83)](LICENSE)
+
+**See how your public GitHub projects are doing with one terminal command.** Run `kleio` to compare traffic across repositories, then enter a project name to see which pages people read and where they came from.
+
+![Kleio compares views, visitors, clones, stars and forks across four fictional projects, with daily sparklines and clone share](docs/demo/dashboard.png)
+
+- **Spot a jump in traffic.** Compare daily views and clones alongside stars, forks and watchers.
+- **Keep the history.** GitHub provides [14 days of traffic](https://docs.github.com/en/rest/metrics/traffic). Kleio saves daily counts in a local SQLite database so you can look back months later.
+- **Take the data with you.** Export the dashboard as CSV or use JSON for daily breakdowns. No hosted dashboard or database server required.
+
+[Install](#install) · [Commands](#commands) · [Scheduling](#scheduling) · [Privacy](#privacy-and-storage)
+
+## CLI walkthrough
+
+Start with the whole account, check a project's monthly trends, then trace referrals and popular pages. The walkthrough and screenshot use fictional data.
+
+![Kleio types and runs four commands showing a portfolio, monthly trends for orbit, referral traffic and popular pages](docs/demo/terminal-demo.gif)
+
+## Install
+
+You'll need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), Git and a GitHub account with access to repository traffic. To install from the repository and sign in with [GitHub CLI](https://cli.github.com/), run these commands in Terminal or PowerShell.
+
+```sh
+uv tool install git+https://github.com/ay-mich/kleio.git
+gh auth login --hostname github.com
+kleio
+```
+
+Already signed in? Skip the login. From a local checkout, use `uv tool install .` instead of the Git URL. The command is `kleio` and the Python distribution is `kleio-cli`. The package named `kleio` on PyPI is unrelated.
+
+Kleio discovers public repositories owned by your personal account and skips the profile repository. The first run collects data. Subsequent runs use the local snapshot for six hours. Run `kleio --refresh` after switching accounts or to update immediately.
+
+## Commands
+
+Replace `orbit` with one of your repository names.
+
+| Command | What you get |
+| --- | --- |
+| `kleio` | All projects, sorted by clone count |
+| `kleio orbit` | Project trends, referring sites and popular pages |
+| `kleio orbit --month --trends` | Up to 30 days of daily activity |
+| `kleio --week --clones` | Clone activity across projects |
+| `kleio --visitors` | Views and unique visitors |
+| `kleio --stars` | Stars, forks and watchers |
+| `kleio --people` | Public stargazers, fork owners, watchers and contributors |
+| `kleio --month --people` | Current stars and forks created in the last 30 days |
+| `kleio --releases` | Downloads of attached release assets |
+| `kleio --referrers` or `kleio --popular` | Top referring sites or pages for GitHub's 14-day window |
+| `kleio --watch` | Refresh every five minutes until Ctrl-C |
+| `kleio --help` | All options |
+
+Use `--no-color` for plain text. For scripts, use `--json` or `--csv` (also available as `--export json` and `--export csv`).
+
+```sh
+kleio orbit --month --json > orbit.json
+kleio --csv > traffic.csv
+```
+
+### Reading the numbers
+
+- **Traffic is anonymous.** GitHub doesn't identify visitors or cloners. Automation can contribute to clone counts. The people and release views query GitHub live.
+- **Dates use UTC.** Choose `--today`, `--week`, `--month`, `--year` or `--all-time` for 1, 7, 30, 365 or all recorded days. GitHub can lag behind the sync time. A dash means unavailable. A dot in a sparkline means zero.
+- **Unique counts depend on the window.** The default shows GitHub's 14-day unique counts. Custom multi-day reports omit them because adding daily counts would double-count repeat visitors.
+- **History grows with each sync.** Stars, forks and watchers start with your first snapshot. Traffic comparisons use the first and last equal halves of the reported series, skipping the middle day for odd lengths. Each sparkline scales independently and uses peaks when grouping days.
+
+## Scheduling
+
+Collection is opt-in. Set an interval from `1h` to `24h`, or use `hourly` or `daily`. Scheduling requires a saved GitHub CLI login. Unset `GH_TOKEN` and `GITHUB_TOKEN` before enabling it.
+
+```sh
+kleio --schedule 12h
+kleio --schedule status
+kleio --schedule off
+```
+
+| Platform | Scheduled collection | Default data directory |
+| --- | --- | --- |
+| macOS | User LaunchAgent | `~/.local/share/kleio` |
+| Windows | Task Scheduler via Windows PowerShell | `%LOCALAPPDATA%\Kleio` |
+| Linux | Run `kleio --sync` from your scheduler | `~/.local/share/kleio` |
+
+Built-in jobs run as your signed-in user. The first run follows the interval. Use `kleio --sync` for an immediate silent collection. Each sync updates overlapping dates in place. Gaps beyond GitHub's window cannot be backfilled.
+
+Disable scheduling before uninstalling or moving the installation. Turning it off preserves your history.
+
+## Privacy and storage
+
+Kleio makes read-only requests to GitHub. It uses `GH_TOKEN`, then `GITHUB_TOKEN`, then your saved GitHub CLI login. GitHub's [traffic endpoints](https://docs.github.com/en/rest/metrics/traffic) require **Administration read** permission for fine-grained tokens. Limit access to the repositories you want to monitor.
+
+Kleio stores project metadata, traffic counts, top paths and referrers in `kleio.db`. Credentials stay out of the database and task definitions. People and release details are fetched on demand. The database and exports are ordinary local files. Keep them private.
+
+To change the data directory, set `KLEIO_HOME` outside your checkout before running Kleio or configuring a schedule. Scheduled errors go to `sync.log` there. If an automatic refresh fails, Kleio warns and shows the last saved snapshot. An explicit refresh reports the error.
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

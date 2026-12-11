@@ -1,6 +1,11 @@
 [project]
-name = "kleio"
+name = "kleio-cli"
 version = "0.1.0"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "ay-mich"}]
+keywords = ["github", "traffic", "analytics", "terminal", "sqlite"]
 description = "GitHub repository traffic and local history in your terminal"
 requires-python = ">=3.11"
 dependencies = ["typer>=0.16", "rich>=14", "httpx>=0.28"]
@@ -14,3 +19,19 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = ["pytest", "ruff"]
+
+[project.urls]
+Repository = "https://github.com/ay-mich/kleio"
+Issues = "https://github.com/ay-mich/kleio/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["kleio"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/kleio", "/tests", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
