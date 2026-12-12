@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip deleted accounts and duplicate roles in `--people`, stop fetching forks outside the selected period, and reject `--all-time --people` explicitly.
+
 - Add npm package analytics (`--npm`) with verified `package.json` discovery, scoped package support, 365-day daily download backfill, trends, and JSON/CSV exports.
 
 ## 0.2.0 — 2026-12-12
