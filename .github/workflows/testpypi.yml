@@ -1,0 +1,51 @@
+name: Publish to TestPyPI
+
+# Publish the exact archives already attached to a reviewed GitHub release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testpypi-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'ay-mich/kleio' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/kleio-cli/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download and verify release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          stem="kleio_cli-${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "$stem-py3-none-any.whl" --pattern "$stem.tar.gz" --pattern SHA256SUMS
+          cd dist
+          test -f "$stem-py3-none-any.whl"
+          test -f "$stem.tar.gz"
+          sha256sum "$stem-py3-none-any.whl" "$stem.tar.gz" | diff - SHA256SUMS
+          rm SHA256SUMS
+      - name: Publish with TestPyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          verify-metadata: true
+          attestations: true
