@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-12
+
 - Compare PyPI downloads alongside GitHub traffic with daily history, trends, Python versions and operating systems.
 - Discover packages from verified project links or map multiple distributions per repository in `registries.toml`.
 - Collect package counts during scheduled syncs and export package reports as CSV or JSON.

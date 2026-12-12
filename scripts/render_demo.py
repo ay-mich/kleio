@@ -27,6 +27,7 @@ CHAPTERS = [
     ("Compare monthly trends", "kleio orbit --month --trends", "trends"),
     ("Track referral traffic", "kleio --referrers", "referrers"),
     ("Find popular pages", "kleio orbit --popular", "popular"),
+    ("Explore package downloads", "kleio --pypi", "pypi"),
 ]
 
 
@@ -137,6 +138,42 @@ def output(kind):
         highlight=False,
         no_color=False,
     )
+    if kind == "pypi":
+        packages = []
+        for name, scale in [("orbit", 3), ("lumen", 1)]:
+            daily = {
+                f"2026-06-{i:02d}": scale * (20 + i + i * 7 % 13) for i in range(1, 31)
+            }
+            counts = list(daily.values())
+            packages.append(
+                dict(
+                    name=name,
+                    package=name,
+                    day=counts[-1],
+                    week=sum(counts[-7:]),
+                    downloads=sum(counts),
+                    reported_days=30,
+                    status="ok",
+                    latest=END.isoformat(),
+                    daily=daily,
+                )
+            )
+        data.update(
+            registry="pypi",
+            period="30 days",
+            registries={
+                "pypi": {
+                    "metric": "downloads",
+                    "provider": "pypi",
+                    "days": 30,
+                    "through": END.isoformat(),
+                    "start": "2026-06-01",
+                    "latest": END.isoformat(),
+                    "warnings": [],
+                    "packages": packages,
+                }
+            },
+        )
     render(console, data, kind)
     return [
         list(console.render(Text.from_ansi(line)))

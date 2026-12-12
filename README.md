@@ -3,11 +3,11 @@
 [![CI](https://github.com/ay-mich/kleio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ay-mich/kleio/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/kleio-cli.svg)](https://pypi.org/project/kleio-cli/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
-[![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/kleio/blob/v0.1.0/LICENSE)
+[![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/kleio/blob/v0.2.0/LICENSE)
 
 **See how your public GitHub projects are doing with one terminal command.** Run `kleio` to compare GitHub traffic and PyPI downloads across repositories, then enter a project name to see which pages people read and where they came from.
 
-![Kleio compares views, visitors, clones, stars and forks across four fictional projects, with daily sparklines and clone share](https://raw.githubusercontent.com/ay-mich/kleio/v0.1.0/docs/demo/dashboard.png)
+![Kleio compares views, visitors, clones, stars and forks across four fictional projects, with daily sparklines and clone share](https://raw.githubusercontent.com/ay-mich/kleio/v0.2.0/docs/demo/dashboard.png)
 
 - **Spot a jump in traffic.** Compare daily views and clones alongside stars, forks and watchers.
 - **Keep the history.** GitHub provides [14 days of traffic](https://docs.github.com/en/rest/metrics/traffic). Kleio saves daily counts in a local SQLite database so you can look back months later.
@@ -17,9 +17,9 @@
 
 ## CLI walkthrough
 
-Start with the whole account, check a project's monthly trends, then trace referrals and popular pages. The walkthrough and screenshot use fictional data.
+Start with the whole account, check a project's monthly trends, trace referrals and popular pages, then explore PyPI downloads. The walkthrough and screenshot use fictional data.
 
-![Kleio types and runs four commands showing a portfolio, monthly trends for orbit, referral traffic and popular pages](https://raw.githubusercontent.com/ay-mich/kleio/v0.1.0/docs/demo/terminal-demo.gif)
+![Kleio types and runs five commands showing a portfolio, monthly trends for orbit, referral traffic, popular pages and PyPI downloads](https://raw.githubusercontent.com/ay-mich/kleio/v0.2.0/docs/demo/terminal-demo.gif)
 
 ## Install
 
@@ -122,4 +122,4 @@ Kleio stores project metadata, traffic counts, top paths and referrers in `kleio
 
 To change the data directory, set `KLEIO_HOME` outside your checkout before running Kleio or configuring a schedule. Scheduled errors go to `sync.log` there. If an automatic refresh fails, Kleio warns and shows the last saved snapshot. An explicit refresh reports the error.
 
-[Contributing](https://github.com/ay-mich/kleio/blob/v0.1.0/CONTRIBUTING.md) · [Security](https://github.com/ay-mich/kleio/blob/v0.1.0/SECURITY.md) · [Changelog](https://github.com/ay-mich/kleio/blob/v0.1.0/CHANGELOG.md) · [MIT license](https://github.com/ay-mich/kleio/blob/v0.1.0/LICENSE)
+[Contributing](https://github.com/ay-mich/kleio/blob/v0.2.0/CONTRIBUTING.md) · [Security](https://github.com/ay-mich/kleio/blob/v0.2.0/SECURITY.md) · [Changelog](https://github.com/ay-mich/kleio/blob/v0.2.0/CHANGELOG.md) · [MIT license](https://github.com/ay-mich/kleio/blob/v0.2.0/LICENSE)
