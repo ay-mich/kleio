@@ -5,6 +5,8 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
 [![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/kleio/blob/v0.2.0/LICENSE)
 
+**Kleio** *(Greek Κλειώ, or Clio: the Muse of history)* — named for keeping a lasting local record of your GitHub traffic and package downloads well past GitHub's 14-day window.
+
 **See how your public GitHub projects are doing with one terminal command.** Run `kleio` to compare GitHub traffic alongside PyPI and npm package downloads across repositories, then enter a project name to see which pages people read and where they came from.
 
 ![Kleio compares views, visitors, clones, stars and forks across four fictional projects, with daily sparklines and clone share](https://raw.githubusercontent.com/ay-mich/kleio/v0.2.0/docs/demo/dashboard.png)
