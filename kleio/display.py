@@ -1,13 +1,16 @@
 import csv
 import io
 import json
-import re
 from datetime import date, datetime, timedelta
 
-from rich import box
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
+
+from .formatting import clean as clean
+from .formatting import csv_value, num, spark, table
+from .registry_display import fields as registry_fields
+from .registry_display import records, render_registry
 
 ACCENT = "cyan"
 LABELS = {
@@ -22,57 +25,31 @@ LABELS = {
 }
 
 
-def clean(value):
-    """Keep untrusted labels on one line and remove terminal control characters."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", value)
-
-
-def csv_value(value):
-    if not isinstance(value, str):
-        return value
-    value = clean(value)
-    return "'" + value if value.lstrip().startswith(("=", "-", "+", "@")) else value
-
-
-def num(n):
-    return "—" if n is None else f"{n:,}" if isinstance(n, int) else str(n)
-
-
-def spark(values, width):
-    if not values:
-        return "—"
-    size = max(1, (len(values) + width - 1) // width)
-    buckets = [values[i : i + size] for i in range(0, len(values), size)]
-    data = [max((n for n in b if n is not None), default=None) for b in buckets]
-    peak = max([n or 0 for n in data] + [1])
-    return "".join(
-        " " if n is None else "·" if not n else "▁▂▃▄▅▆▇█"[round(7 * n / peak)]
-        for n in data
-    )
-
-
-def table(console, fields, rows):
-    t = Table(
-        box=box.SIMPLE_HEAD,
-        padding=(0, 1),
-        collapse_padding=True,
-        expand=True,
-        header_style="dim",
-        border_style="dim",
-    )
-    for i, f in enumerate(fields):
-        t.add_column(
-            f,
-            justify="left" if not i else "right",
-            style="bold" if not i else "",
-            overflow="fold",
-        )
-    for row in rows:
-        t.add_row(*(v if isinstance(v, Text) else Text(clean(num(v))) for v in row))
-    console.print(t)
-
-
 def export(data, fmt):
+    selected = data.get("registry")
+    if selected:
+        report = data["registries"][selected]
+        if fmt == "json":
+            return json.dumps(
+                {"owner": data["owner"], "period": data["period"], **report},
+                indent=2,
+                ensure_ascii=False,
+            )
+        data = {
+            **data,
+            "columns": [
+                "provider",
+                "start",
+                "through",
+                "checked",
+                *registry_fields(report),
+            ],
+            "detail": list(records(report)),
+            **report,
+        }
+        data["synced"] = max(
+            (p["checked"] for p in report["packages"] if p["checked"]), default=None
+        )
     if fmt == "json":
         return json.dumps(data, indent=2, ensure_ascii=False)
     stream = io.StringIO()
@@ -82,6 +59,40 @@ def export(data, fmt):
         if detailed
         else list(LABELS)[1:] + ["views_days", "clones_days"]
     )
+    if not detailed and data.get("registries"):
+        for provider in data["registries"]:
+            fields.extend(
+                [
+                    provider + "_packages",
+                    provider + "_downloads",
+                    provider + "_start",
+                    provider + "_through",
+                    provider + "_status",
+                ]
+            )
+        enriched = []
+        for project in data["projects"]:
+            row = project.copy()
+            for provider, report in data["registries"].items():
+                matches = [
+                    p
+                    for p in report["packages"]
+                    if project["name"] in p["repositories"]
+                ]
+                totals = [p["downloads"] for p in matches if p["downloads"] is not None]
+                row.update(
+                    {
+                        provider + "_packages": ", ".join(
+                            p["package"] for p in matches
+                        ),
+                        provider + "_downloads": sum(totals) if totals else None,
+                        provider + "_start": report["start"] if matches else None,
+                        provider + "_through": report["through"] if matches else None,
+                        provider + "_status": ", ".join(p["status"] for p in matches),
+                    }
+                )
+            enriched.append(row)
+        data = {**data, "projects": enriched}
     writer = csv.DictWriter(
         stream, fieldnames=fields, extrasaction="ignore", lineterminator="\n"
     )
@@ -156,6 +167,9 @@ def render(c, data, kind):
         )
     )
     c.print(Rule(style="dim"))
+    if data.get("registry"):
+        render_registry(c, data["registries"][data["registry"]], True, kind == "trends")
+        return
     fields = list(LABELS)[1:]
     if kind == "clones":
         fields = ["clones", "cloners"]
@@ -270,6 +284,8 @@ def render(c, data, kind):
                             style="dim",
                         )
                     )
+    for report in data.get("registries", {}).values():
+        render_registry(c, report, False, kind == "trends")
     if "detail" in data:
         cols = ["name"] + data["columns"]
         c.print(Text("  " + kind.title() + " · " + data["scope"], style="bold"))

@@ -3,7 +3,7 @@ import sqlite3
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from json import JSONDecodeError
 from pathlib import Path
@@ -12,7 +12,7 @@ import httpx
 import typer
 from rich.console import Console
 
-from . import github, history
+from . import github, history, registries
 from .display import export, render
 from .schedule import schedule as configure
 
@@ -26,7 +26,8 @@ def choose(options, default=None):
     return chosen[0] if chosen else default
 
 
-def read(db, refresh, days, repo, kind):
+def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
+    collected = False
     snap = None if refresh else history.load(db)
     stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(
         hours=6
@@ -36,6 +37,7 @@ def read(db, refresh, days, repo, kind):
             with github.connect() as client:
                 owner, projects = github.collect(client)
                 history.save(db, owner, projects, datetime.now(UTC))
+                collected = True
         except (httpx.HTTPError, RuntimeError, ValueError):
             if refresh or not snap:
                 raise
@@ -45,6 +47,32 @@ def read(db, refresh, days, repo, kind):
             )
         snap = history.load(db)
     data = history.report(db, snap, days, datetime.now(UTC).date(), repo)
+    if collected or registry or kind in (None, "trends"):
+        registries.initialize(db)
+        today = datetime.now(UTC).date()
+        for key, provider in registries.PROVIDERS.items():
+            if not collected and registry and registry != key:
+                continue
+            with (
+                registries.public_client()
+                if collected or registry == key
+                else nullcontext() as public
+            ):
+                links, warnings = registries.sync(
+                    db, provider, public, snap, data_home(), today
+                )
+            if kind in (None, "trends") and (not registry or registry == key):
+                result = registries.report(
+                    db, provider, links, data["projects"], metric, days, today, warnings
+                )
+                if registry or result["packages"] or warnings:
+                    data.setdefault("registries", {})[key] = result
+        if registry:
+            data["registry"] = registry
+            data["period"] = {0: "All recorded", 1: "Today"}.get(
+                days, f"{days or 30} days"
+            )
+            return data
     raw = {p["name"]: p for p in snap[2]}
     if len(data["projects"]) == 1 and not kind:
         for key in ["paths", "referrers"]:
@@ -107,6 +135,15 @@ def main(
     month: bool = typer.Option(False, "--month", help="Last 30 calendar days"),
     year: bool = typer.Option(False, "--year", help="Last 365 calendar days"),
     all_time: bool = typer.Option(False, "--all-time", help="All recorded days"),
+    pypi: bool = typer.Option(
+        False, "--pypi", "--downloads", help="PyPI downloads, excluding known mirrors."
+    ),
+    python_versions: bool = typer.Option(
+        False, "--python-versions", help="PyPI downloads by Python version."
+    ),
+    platforms: bool = typer.Option(
+        False, "--platforms", help="PyPI downloads by operating system."
+    ),
     trends: bool = typer.Option(False, "--trends", help="Daily activity by project"),
     people: bool = typer.Option(
         False, "--people", help="Public engagement, never visitor identities."
@@ -132,7 +169,7 @@ def main(
     output: str = typer.Option(None, "--export", metavar="json|csv"),
     no_color: bool = typer.Option(False, "--no-color"),
 ):
-    """Kleio · GitHub traffic and local history. Periods use UTC calendar days."""
+    """Kleio · GitHub traffic, package downloads and local history. Periods use UTC calendar days."""
     home = data_home()
     console = Console(
         color_system=None if no_color or "NO_COLOR" in os.environ else "auto",
@@ -152,6 +189,12 @@ def main(
                 "releases": releases,
             }
         )
+        registry = "pypi" if pypi or python_versions or platforms else None
+        metric = choose({"python": python_versions, "platform": platforms}, "downloads")
+        if registry and (kind not in (None, "trends") or schedule is not None or sync):
+            raise RuntimeError(
+                "Combine PyPI with a period, --trends or an export format."
+            )
         fmt = choose({"json": json, "csv": csv}, output)
         if (
             (output and (json or csv))
@@ -172,7 +215,9 @@ def main(
             )
         with closing(history.database(home / "kleio.db")) as db:
             while True:
-                data = read(db, refresh or watch or sync, days, repo, kind)
+                data = read(
+                    db, refresh or watch or sync, days, repo, kind, registry, metric
+                )
                 if sync:
                     return
                 if fmt:
