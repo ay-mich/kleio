@@ -138,6 +138,7 @@ def main(
     pypi: bool = typer.Option(
         False, "--pypi", "--downloads", help="PyPI downloads, excluding known mirrors."
     ),
+    npm: bool = typer.Option(False, "--npm", help="npm package downloads."),
     python_versions: bool = typer.Option(
         False, "--python-versions", help="PyPI downloads by Python version."
     ),
@@ -189,11 +190,11 @@ def main(
                 "releases": releases,
             }
         )
-        registry = "pypi" if pypi or python_versions or platforms else None
+        registry = choose({"pypi": pypi or python_versions or platforms, "npm": npm})
         metric = choose({"python": python_versions, "platform": platforms}, "downloads")
         if registry and (kind not in (None, "trends") or schedule is not None or sync):
             raise RuntimeError(
-                "Combine PyPI with a period, --trends or an export format."
+                "Combine a package registry with a period, --trends or an export format."
             )
         fmt = choose({"json": json, "csv": csv}, output)
         if (

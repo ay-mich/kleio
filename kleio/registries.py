@@ -11,6 +11,7 @@ from typing import Protocol
 
 import httpx
 
+from .npm import Npm
 from .pypi import PyPI
 
 
@@ -25,7 +26,7 @@ class Provider(Protocol):
     ) -> dict[str, dict[str, int]]: ...
 
 
-PROVIDERS: dict[str, Provider] = {"pypi": PyPI()}
+PROVIDERS: dict[str, Provider] = {"pypi": PyPI(), "npm": Npm()}
 SOURCE_ERRORS = (
     httpx.HTTPError,
     KeyError,

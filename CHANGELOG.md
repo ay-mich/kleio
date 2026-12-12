@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add npm package analytics (`--npm`) with verified `package.json` discovery, scoped package support, 365-day daily download backfill, trends, and JSON/CSV exports.
+
 ## 0.2.0 — 2026-12-12
 
 - Compare PyPI downloads alongside GitHub traffic with daily history, trends, Python versions and operating systems.

@@ -6,7 +6,11 @@ from rich.text import Text
 
 from .formatting import clean, num, spark, table
 
-TITLES = {"pypi": "PyPI"}
+TITLES = {"pypi": "PyPI", "npm": "npm"}
+NOTES = {
+    "pypi": "Known mirrors excluded · downloads can include automation.",
+    "npm": "npm registry downloads · counts can include automation.",
+}
 METRICS = {
     "downloads": "downloads",
     "platform": "operating system",
@@ -198,5 +202,8 @@ def render_registry(c, report, dedicated, trends):
                     "dim",
                 )
             )
-    c.print("  Known mirrors excluded · downloads can include automation.", style="dim")
+    c.print(
+        "  " + NOTES.get(report["provider"], "Downloads can include automation."),
+        style="dim",
+    )
     c.print()

@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
 [![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/kleio/blob/v0.2.0/LICENSE)
 
-**See how your public GitHub projects are doing with one terminal command.** Run `kleio` to compare GitHub traffic and PyPI downloads across repositories, then enter a project name to see which pages people read and where they came from.
+**See how your public GitHub projects are doing with one terminal command.** Run `kleio` to compare GitHub traffic alongside PyPI and npm package downloads across repositories, then enter a project name to see which pages people read and where they came from.
 
 ![Kleio compares views, visitors, clones, stars and forks across four fictional projects, with daily sparklines and clone share](https://raw.githubusercontent.com/ay-mich/kleio/v0.2.0/docs/demo/dashboard.png)
 
@@ -13,7 +13,7 @@
 - **Keep the history.** GitHub provides [14 days of traffic](https://docs.github.com/en/rest/metrics/traffic). Kleio saves daily counts in a local SQLite database so you can look back months later.
 - **Take the data with you.** Export the dashboard as CSV or use JSON for daily breakdowns. No hosted dashboard or database server required.
 
-[Install](#install) · [Commands](#commands) · [PyPI](#pypi-downloads) · [Scheduling](#scheduling) · [Privacy](#privacy-and-storage)
+[Install](#install) · [Commands](#commands) · [Packages](#package-downloads) · [Scheduling](#scheduling) · [Privacy](#privacy-and-storage)
 
 ## CLI walkthrough
 
@@ -47,8 +47,10 @@ Replace `orbit` with one of your repository names.
 | `kleio --week --clones` | Clone activity across projects |
 | `kleio --visitors` | Views and unique visitors |
 | `kleio --stars` | Stars, forks and watchers |
-| `kleio --pypi` or `kleio --downloads` | Daily, weekly and monthly package downloads |
+| `kleio --pypi` or `kleio --downloads` | Daily, weekly and monthly PyPI downloads |
+| `kleio --npm` | Daily, weekly and monthly npm downloads |
 | `kleio orbit --pypi --month --trends` | Compare the first and last halves of a package’s month |
+| `kleio orbit --npm --month --trends` | Compare the first and last halves of an npm package’s month |
 | `kleio --python-versions` | Downloads by Python minor version |
 | `kleio --platforms` | Downloads by operating system |
 | `kleio --people` | Public stargazers, fork owners, watchers and contributors |
@@ -72,27 +74,31 @@ kleio --csv > traffic.csv
 - **Unique counts depend on the window.** The default shows GitHub's 14-day unique counts. Custom multi-day reports omit them because adding daily counts would double-count repeat visitors.
 - **History grows with each sync.** Stars, forks and watchers start with your first snapshot. Traffic comparisons use the first and last equal halves of the reported series, skipping the middle day for odd lengths. Each sparkline scales independently and uses peaks when grouping days.
 
-## PyPI downloads
+## Package downloads
 
-Run `kleio --pypi` to populate package history immediately. The next GitHub refresh or scheduled sync also discovers packages. The main dashboard shows the download table when packages are linked. Dedicated package views accept a repository name, a period, `--trends`, `--json` or `--csv`.
+Run `kleio --pypi` or `kleio --npm` to populate package history immediately. The next GitHub refresh or scheduled sync also discovers packages across enabled registries. The main dashboard shows a download table for each registry with linked packages. Dedicated package views accept a repository name, a period, `--trends`, `--json` or `--csv`.
 
-Kleio reads the public root `pyproject.toml` from GitHub and looks for a project name under `[project]` or `[tool.poetry]`. It checks for a matching GitHub repository link in the PyPI metadata before associating the two. For example, the repository `kleio` publishes `kleio-cli`. No package code is executed.
+For PyPI, Kleio reads the public root `pyproject.toml` from GitHub and looks for a project name under `[project]` or `[tool.poetry]`, then checks for a matching GitHub repository link in the PyPI metadata before associating the two (for example, `kleio` publishes `kleio-cli`). For npm, Kleio reads the public root `package.json` from GitHub, skips manifests with `"private": true`, supports both unscoped and scoped (`@scope/name`) packages, and verifies a matching GitHub repository or homepage link in `registry.npmjs.org` metadata. No package code is executed.
 
-For a monorepo, a missing project link or an opt-out, create `registries.toml` in your [data directory](#scheduling). Each explicit entry replaces discovery for that project. Use an empty array to skip it.
+For a monorepo, a missing project link or an opt-out, create `registries.toml` in your [data directory](#scheduling). Each explicit entry replaces discovery for that project under that provider section. Use an empty array to skip it.
 
 ```toml
 [pypi]
 "northstar/orbit" = ["orbit-cli", "orbit-sdk"]
 "northstar/internal-tools" = []
+
+[npm]
+"northstar/orbit" = ["@northstar/orbit"]
+"northstar/internal-tools" = []
 ```
 
-Use only public distribution names you intend to query. Manual entries bypass the metadata check. A shared distribution counts once in a portfolio report. A per-repository CSV includes the package under each linked project, so use `kleio --pypi --csv` to total packages without duplication.
+Use only public package names you intend to query. Manual entries bypass the metadata check. A shared package counts once in a portfolio report. A per-repository CSV includes the package under each linked project, so use `kleio --pypi --csv` or `kleio --npm --csv` to total packages without duplication.
 
-**Reporting dates.** [PyPI Stats](https://pypistats.org/api/) updates daily and supplies about 180 days of history. Kleio keeps overlapping dates up to date and retains older counts in SQLite. The 1, 7 and 30 day columns end on the latest reported UTC date for the selected packages. PyPI periods also end on that date, except `--today`, which always means the current UTC day. GitHub uses its own reporting window. Missing days stay unknown. Trends compare equal halves of consecutive reported days only.
+**Reporting dates.** [PyPI Stats](https://pypistats.org/api/) updates daily and supplies about 180 days of history; the npm downloads API (`api.npmjs.org`) supplies up to 365 days of daily history. Kleio keeps overlapping dates up to date and retains older counts in SQLite. The 1, 7 and 30 day columns end on the latest reported UTC date for the selected packages. Registry periods also end on that date, except `--today`, which always means the current UTC day. GitHub uses its own reporting window. Missing days stay unknown. Trends compare equal halves of consecutive reported days only.
 
-**Coverage.** Counts exclude known mirrors and can include automated downloads. They do not measure unique users. Pending means no stats yet. Unavailable or limited means the provider could not supply an update. Previously saved counts remain visible with their dates. Unknown platform or Python version means the download lacked that detail.
+**Coverage.** PyPI counts exclude known mirrors, and both PyPI and npm counts can include automated downloads. Neither measures unique users. Pending means no stats yet. Unavailable or limited means the provider could not supply an update. Previously saved counts remain visible with their dates. Unknown platform or Python version means the PyPI download lacked that detail.
 
-**Refreshes.** Kleio requests each stats endpoint at most once per UTC day per local database, even with `--refresh` and `--watch`. A rate limit stops further stats calls for that UTC day. No PyPI account, API key or BigQuery setup is required.
+**Refreshes.** Kleio requests each stats endpoint at most once per UTC day per local database, even with `--refresh` and `--watch`. A rate limit stops further stats calls for that UTC day. No PyPI account, npm token, API key or BigQuery setup is required.
 
 ## Scheduling
 
@@ -116,7 +122,7 @@ Disable scheduling before uninstalling or moving the installation. Turning it of
 
 ## Privacy and storage
 
-Kleio makes read-only requests to GitHub. Public discovery and downloads use a separate unauthenticated client for raw.githubusercontent.com, pypi.org and pypistats.org. Kleio stores package links, dates and counts locally. GitHub authentication applies only to the GitHub API. It uses `GH_TOKEN`, then `GITHUB_TOKEN`, then your saved GitHub CLI login. GitHub's [traffic endpoints](https://docs.github.com/en/rest/metrics/traffic) require **Administration read** permission for fine-grained tokens. Limit access to the repositories you want to monitor.
+Kleio makes read-only requests to GitHub. Public discovery and downloads use a separate unauthenticated client for raw.githubusercontent.com, pypi.org, pypistats.org, registry.npmjs.org and api.npmjs.org. Kleio stores package links, dates and counts locally. GitHub authentication applies only to the GitHub API. It uses `GH_TOKEN`, then `GITHUB_TOKEN`, then your saved GitHub CLI login. GitHub's [traffic endpoints](https://docs.github.com/en/rest/metrics/traffic) require **Administration read** permission for fine-grained tokens. Limit access to the repositories you want to monitor.
 
 Kleio stores project metadata, traffic counts, top paths and referrers in `kleio.db`. Credentials stay out of the database and task definitions. People and release details are fetched on demand. The database and exports are ordinary local files. Keep them private.
 
