@@ -20,6 +20,12 @@ The [demo renderer](scripts/render_demo.py) uses Kleio's display code and fictio
 
 For sensitive issues, follow the [security policy](SECURITY.md).
 
+## Adding a package registry
+
+Implement the `Provider` protocol in a separate adapter and register a stable key in `kleio/registries.py`. Keep package normalization, public metadata validation, endpoint selection and response parsing in the adapter. Return per-day counts keyed by category, with an empty category for totals. Use the supplied public HTTP client. Keep authenticated clients separate.
+
+The shared layer handles discovery overrides, request budgets, SQLite history and reporting. Add provider-specific flags and labels to the CLI and renderer where needed. Test with a mock transport, including empty results, overlapping days and the same package name from a different provider.
+
 ## Publishing a release
 
 After the tagged revision passes CI, build with `uv build --no-sources` from a clean checkout. Run `uvx twine check --strict dist/*`. In the distribution directory, run `shasum -a 256 *.whl *.tar.gz > SHA256SUMS`. Attach both archives and the checksum file to the GitHub release.
