@@ -127,7 +127,7 @@ def details(client, owner, repo, kind, since=None):
     if since:
         events = []
         for star in pages(client, root + "/stargazers", dated=True):
-            if star["starred_at"][:10] >= since:
+            if star.get("user") and star["starred_at"][:10] >= since:
                 events.append(
                     {
                         "account": star["user"]["login"],
@@ -135,8 +135,10 @@ def details(client, owner, repo, kind, since=None):
                         "date": star["starred_at"][:10],
                     }
                 )
-        for fork in pages(client, root + "/forks"):
-            if fork["created_at"][:10] >= since:
+        for fork in pages(client, root + "/forks", sort="newest"):
+            if fork["created_at"][:10] < since:
+                break
+            if fork.get("owner"):
                 events.append(
                     {
                         "account": fork["owner"]["login"],
@@ -153,9 +155,9 @@ def details(client, owner, repo, kind, since=None):
         ("contributors", "contributor"),
     ]:
         for item in pages(client, root + "/" + endpoint):
-            login = item.get("owner", item).get("login")
+            login = (item.get("owner", item) or {}).get("login")
             if login:
-                roles.setdefault(login, []).append(role)
+                roles.setdefault(login, {})[role] = None
     return [
         {"account": name, "activity": ", ".join(actions)}
         for name, actions in roles.items()
