@@ -27,6 +27,8 @@ def choose(options, default=None):
 
 
 def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
+    if kind == "people" and days == 0:
+        raise RuntimeError("Use --people without --all-time or choose a finite period.")
     collected = False
     snap = None if refresh else history.load(db)
     stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(

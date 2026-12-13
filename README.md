@@ -55,7 +55,7 @@ Replace `orbit` with one of your repository names.
 | `kleio orbit --npm --month --trends` | Compare the first and last halves of an npm package’s month |
 | `kleio --python-versions` | Downloads by Python minor version |
 | `kleio --platforms` | Downloads by operating system |
-| `kleio --people` | Public stargazers, fork owners, watchers and contributors |
+| `kleio --people` | Current public accounts with each role listed once. Use a finite period for dated stars and forks. `--all-time` is unsupported. |
 | `kleio --month --people` | Current stars and forks created in the last 30 days |
 | `kleio --releases` | Downloads of attached release assets |
 | `kleio --referrers` or `kleio --popular` | Top referring sites or pages for GitHub's 14-day window |

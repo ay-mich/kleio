@@ -325,3 +325,50 @@ def test_legacy_sparse_db_uses_counts_and_zero_fills_recorded_days(tmp_path):
         assert p["daily"]["2026-04-18"]["clones"] == 0
     finally:
         conn.close()
+
+
+def test_dated_people_skip_deleted_accounts(monkeypatch):
+    def pages(client, path, **params):
+        if path.endswith("/stargazers"):
+            yield {"starred_at": "2026-04-19", "user": None}
+        else:
+            yield {"created_at": "2026-04-19", "owner": None}
+            yield {"created_at": "2026-04-19", "owner": {"login": "sam"}}
+
+    monkeypatch.setattr(github, "pages", pages)
+    assert github.details(None, "org", "repo", "people", "2026-04-19") == [
+        {"account": "sam", "activity": "fork", "date": "2026-04-19"}
+    ]
+
+
+def test_stop_at_older_fork(monkeypatch):
+    def pages(client, path, **params):
+        if path.endswith("/forks"):
+            yield {"created_at": "2026-04-18", "owner": {"login": "sam"}}
+            pytest.fail("requested older forks")
+
+    monkeypatch.setattr(github, "pages", pages)
+    assert github.details(None, "org", "repo", "people", "2026-04-19") == []
+
+
+def test_people_unique_roles(monkeypatch):
+    def pages(client, path, **params):
+        if path.endswith("/forks"):
+            yield {"owner": {"login": "sam"}}
+            yield {"owner": {"login": "sam"}}
+            yield {"owner": None}
+        elif path.endswith("/stargazers"):
+            yield {"login": "sam"}
+
+    monkeypatch.setattr(github, "pages", pages)
+    assert github.details(None, "org", "repo", "people") == [
+        {"account": "sam", "activity": "star, fork"}
+    ]
+
+
+def test_all_time_people(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+    result = CliRunner().invoke(cli.app, ["--all-time", "--people", "--no-color"])
+    assert result.exit_code != 0
+    assert "--all-time" in result.output
