@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
 - Add npm package analytics (`--npm`) with verified `package.json` discovery, scoped package support, 365-day daily download backfill, trends, and JSON/CSV exports.
 
 ## 0.2.0 — 2026-12-12
