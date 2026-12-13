@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
 - Skip deleted accounts and duplicate roles in `--people`, stop fetching forks outside the selected period, and reject `--all-time --people` explicitly.
 
 - Add npm package analytics (`--npm`) with verified `package.json` discovery, scoped package support, 365-day daily download backfill, trends, and JSON/CSV exports.

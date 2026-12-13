@@ -1,11 +1,13 @@
+import io
 import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
-from kleio import cli, github, history
+from kleio import cli, display, github, history
 
 NOW = datetime(2026, 4, 20, tzinfo=UTC)
 
@@ -147,6 +149,182 @@ def test_discovery():
         transport=httpx.MockTransport(handle), base_url="https://example.org"
     ) as c:
         assert [p["name"] for p in github.collect(c)[1]] == ["sample"]
+
+
+def _project(repo_id, name, views_points, clones_points):
+    return {
+        "id": repo_id,
+        "name": name,
+        "views": {
+            "count": sum(c for _, c in views_points),
+            "uniques": sum(c for _, c in views_points),
+            "views": [
+                {"timestamp": f"{day}T00:00:00Z", "count": count, "uniques": count}
+                for day, count in views_points
+            ],
+        },
+        "clones": {
+            "count": sum(c for _, c in clones_points),
+            "uniques": sum(c for _, c in clones_points),
+            "clones": [
+                {"timestamp": f"{day}T00:00:00Z", "count": count, "uniques": count}
+                for day, count in clones_points
+            ],
+        },
+        "stars": 3,
+        "forks": 1,
+        "watchers": 1,
+        "paths": [],
+        "referrers": [],
+    }
+
+
+def _rendered(data, kind=None, width=96):
+    buf = io.StringIO()
+    console = Console(file=buf, width=width, color_system=None, highlight=False)
+    display.render(console, data, kind)
+    return buf.getvalue()
+
+
+def test_zero_traffic_days_deltas_sparklines_and_totals(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        alpha = _project(
+            1,
+            "alpha",
+            [
+                ((NOW.date() - timedelta(days=i)).isoformat(), 2)
+                for i in range(13, -1, -1)
+            ],
+            [
+                ((NOW.date() - timedelta(days=i)).isoformat(), 1)
+                for i in range(13, -1, -1)
+            ],
+        )
+        beta = _project(
+            2,
+            "beta",
+            [("2026-04-10", 5), ("2026-04-18", 2)],
+            [],
+        )
+        history.save(conn, "user", [alpha, beta], NOW)
+        snap = history.load(conn)
+
+        for days in (None, 7, 30):
+            report = history.report(conn, snap, days, NOW.date())
+            by_name = {p["name"]: p for p in report["projects"]}
+            assert by_name["beta"]["clones"] == 0
+            assert by_name["beta"]["clones_days"] == (7 if days == 7 else 14)
+            assert by_name["beta"]["views_days"] == (7 if days == 7 else 14)
+            assert None not in display.sequence([by_name["beta"]], "views")
+            assert None not in display.sequence([by_name["beta"]], "clones")
+            assert display.sequence(report["projects"], "views") == [
+                2
+                + (
+                    5
+                    if (NOW.date() - timedelta(days=i)).isoformat() == "2026-04-10"
+                    else 2
+                    if (NOW.date() - timedelta(days=i)).isoformat() == "2026-04-18"
+                    else 0
+                )
+                for i in range((6 if days == 7 else 13), -1, -1)
+            ]
+            assert display.sequence(report["projects"], "clones") == [1] * (
+                7 if days == 7 else 14
+            )
+
+        today_report = history.report(conn, snap, 1, NOW.date())
+        beta_today = next(p for p in today_report["projects"] if p["name"] == "beta")
+        assert beta_today["views"] == 0
+        assert beta_today["visitors"] == 0
+        assert beta_today["clones"] == 0
+        assert beta_today["cloners"] == 0
+
+        portfolio_out = _rendered(history.report(conn, snap, None, NOW.date()))
+        assert "··············" in portfolio_out
+        assert "Latest traffic · 2026-04-20 UTC" in portfolio_out
+
+        beta_trends = _rendered(
+            history.report(conn, snap, None, NOW.date(), repo="beta"), kind="trends"
+        )
+        assert "last 7d vs first 7d  -3" in beta_trends
+        assert "last 7d vs first 7d  +0" in beta_trends
+    finally:
+        conn.close()
+
+
+def test_unrecorded_pre_sync_and_sync_gaps_stay_none(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        early = datetime(2026, 4, 1, tzinfo=UTC)
+        alpha_early = _project(1, "alpha", [("2026-04-01", 6)], [])
+        history.save(conn, "user", [alpha_early], early)
+
+        alpha_late = _project(1, "alpha", [("2026-04-25", 4)], [])
+        gamma_late = _project(3, "gamma", [("2026-04-25", 3)], [])
+        late = datetime(2026, 4, 25, tzinfo=UTC)
+        history.save(conn, "user", [alpha_late, gamma_late], late)
+        snap = history.load(conn)
+
+        report = history.report(conn, snap, 0, late.date())
+        by_name = {p["name"]: p for p in report["projects"]}
+        # 2026-04-02..2026-04-11 fall outside both 14-day windows and must stay unrecorded.
+        for day_offset in range(2, 12):
+            assert f"2026-04-{day_offset:02d}" not in by_name["alpha"]["daily"]
+        assert by_name["alpha"]["daily"]["2026-03-31"]["views"] == 0
+        assert by_name["alpha"]["daily"]["2026-04-12"]["views"] == 0
+
+        alpha_seq = display.sequence([by_name["alpha"]], "views")
+        # 2026-03-19..2026-04-01 (14) + 2026-04-02..2026-04-11 (10 None) + 2026-04-12..2026-04-25 (14)
+        assert len(alpha_seq) == 38
+        assert alpha_seq[:14] == [0] * 13 + [6]
+        assert alpha_seq[14:24] == [None] * 10
+        assert alpha_seq[24:] == [0] * 13 + [4]
+
+        # Pre-sync dates for gamma (before 2026-04-12) stay None in combined sequence.
+        combined = display.sequence([by_name["alpha"], by_name["gamma"]], "views")
+        assert combined[:24] == [None] * 24
+        assert combined[24:] == [0] * 13 + [7]
+
+        # Trend delta must remain suppressed across a genuine unrecorded gap.
+        out = _rendered(
+            history.report(conn, snap, 0, late.date(), repo="alpha"), kind="trends"
+        )
+        assert "last " not in out
+    finally:
+        conn.close()
+
+
+def test_legacy_sparse_db_uses_counts_and_zero_fills_recorded_days(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        # Simulate a v0.1.0 database where traffic omitted zero-count days/metrics.
+        proj = _project(1, "legacy", [("2026-04-18", 5)], [])
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO latest VALUES(1,?,?,?)",
+                ("user", NOW.isoformat(), json.dumps([proj])),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO counts VALUES(?,?,?,?,?,?)",
+                ("user", 1, NOW.date().isoformat(), 3, 1, 1),
+            )
+            conn.execute(
+                "INSERT INTO traffic(owner,repo,day,views,visitors,clones,cloners) VALUES(?,?,?,?,?,?,?)",
+                ("user", 1, "2026-04-18", 5, 4, None, None),
+            )
+        snap = history.load(conn)
+        report = history.report(conn, snap, 30, NOW.date())
+        p = report["projects"][0]
+        assert p["views"] == 5
+        assert p["clones"] == 0
+        assert p["views_days"] == 14
+        assert p["clones_days"] == 14
+        assert "2026-04-06" not in p["daily"]
+        assert p["daily"]["2026-04-07"]["views"] == 0
+        assert p["daily"]["2026-04-18"]["clones"] == 0
+    finally:
+        conn.close()
 
 
 def test_dated_people_skip_deleted_accounts(monkeypatch):

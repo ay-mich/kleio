@@ -1,7 +1,24 @@
 import json
 import os
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
+
+
+def _utc_date(value):
+    dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return (dt.astimezone(UTC) if dt.tzinfo else dt).date()
+
+
+def _window_days(end_day, minimum="0001-01-01"):
+    return [
+        day
+        for i in range(13, -1, -1)
+        if (day := (end_day - timedelta(days=i)).isoformat()) >= minimum
+    ]
+
+
+def _zero_day():
+    return {"views": 0, "visitors": 0, "clones": 0, "cloners": 0}
 
 
 def database(path):
@@ -28,6 +45,8 @@ def database(path):
 
 
 def save(db, owner, projects, now):
+    sync_day = _utc_date(now)
+    window = _window_days(sync_day)
     with db:
         db.execute(
             "INSERT OR REPLACE INTO latest VALUES(1,?,?,?)",
@@ -37,7 +56,16 @@ def save(db, owner, projects, now):
             key = (owner, p["id"])
             db.execute(
                 "INSERT OR REPLACE INTO counts VALUES(?,?,?,?,?,?)",
-                (*key, now.date().isoformat(), p["stars"], p["forks"], p["watchers"]),
+                (*key, sync_day.isoformat(), p["stars"], p["forks"], p["watchers"]),
+            )
+            db.executemany(
+                """INSERT INTO traffic(owner,repo,day,views,visitors,clones,cloners) VALUES(?,?,?,0,0,0,0)
+                ON CONFLICT(owner,repo,day) DO UPDATE SET
+                    views=COALESCE(traffic.views,0),
+                    visitors=COALESCE(traffic.visitors,0),
+                    clones=COALESCE(traffic.clones,0),
+                    cloners=COALESCE(traffic.cloners,0)""",
+                ((*key, day) for day in window),
             )
             for metric, unique in [("views", "visitors"), ("clones", "cloners")]:
                 for point in p[metric][metric]:
@@ -69,24 +97,33 @@ def report(db, snapshot, days, today, repo=None):
     rows = []
     for p in projects:
         key = (owner, p["id"], start)
-        daily = (
-            {}
-            if days is None
-            else {
-                day: {"views": v, "visitors": u, "clones": c, "cloners": k}
+        if days is None:
+            # Use GitHub's own window, even when the last reported date lags today.
+            daily = {day: _zero_day() for day in _window_days(_utc_date(stamp))}
+            for m, u in [("views", "visitors"), ("clones", "cloners")]:
+                for point in p[m][m]:
+                    daily.setdefault(point["timestamp"][:10], _zero_day()).update(
+                        {m: point["count"], u: point["uniques"]}
+                    )
+        else:
+            daily = {
+                day: {
+                    "views": 0 if v is None else v,
+                    "visitors": 0 if u is None else u,
+                    "clones": 0 if c is None else c,
+                    "cloners": 0 if k is None else k,
+                }
                 for day, v, u, c, k in db.execute(
                     "SELECT day,views,visitors,clones,cloners FROM traffic WHERE owner=? AND repo=? AND day>=? ORDER BY day",
                     key,
                 )
             }
-        )
-        if days is None:
-            # Use GitHub's own window, even when the last reported date lags today.
-            for m, u in [("views", "visitors"), ("clones", "cloners")]:
-                for point in p[m][m]:
-                    daily.setdefault(point["timestamp"][:10], {}).update(
-                        {m: point["count"], u: point["uniques"]}
-                    )
+            for (sync_str,) in db.execute(
+                "SELECT day FROM counts WHERE owner=? AND repo=? AND day>=?",
+                key,
+            ):
+                for day in _window_days(date.fromisoformat(sync_str), start):
+                    daily.setdefault(day, _zero_day())
         row = {k: p[k] for k in ("name", "stars", "forks", "watchers")}
         for m, u in [("views", "visitors"), ("clones", "cloners")]:
             vals = [d[m] for d in daily.values() if d.get(m) is not None]
