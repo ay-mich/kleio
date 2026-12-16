@@ -78,7 +78,7 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
     raw = {p["name"]: p for p in snap[2]}
     if len(data["projects"]) == 1 and not kind:
         for key in ["paths", "referrers"]:
-            data[key] = raw[data["projects"][0]["name"]][key]
+            data[key] = raw[data["projects"][0]["name"]][key] or []
     if kind in ("people", "releases", "popular", "referrers"):
         data["detail"] = []
         live = kind in ("people", "releases")
@@ -112,7 +112,9 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
                 data["period"] = "Current"
         else:
             for r in data["projects"]:
-                for item in raw[r["name"]]["paths" if kind == "popular" else kind]:
+                for item in (
+                    raw[r["name"]]["paths" if kind == "popular" else kind] or []
+                ):
                     data["detail"].append({"name": r["name"], **item})
     return data
 

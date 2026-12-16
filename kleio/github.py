@@ -2,10 +2,63 @@
 
 import os
 import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
+
+from .formatting import clean
+
+TRANSIENT_STATUSES = frozenset({502, 503, 504})
+MAX_RETRIES = 2
+
+
+class GitHubError(RuntimeError):
+    def __init__(self, message, status_code=None, rate_limited=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.rate_limited = rate_limited
+
+
+def _retry_delay(headers):
+    value = headers.get("Retry-After")
+    if not value:
+        return None
+    text = value.strip()
+    try:
+        seconds = max(0, round(float(text)))
+        return f"Retry after {seconds}s"
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return f"Retry after {parsed.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}"
+
+
+def _rate_limit_hint(headers):
+    parts = []
+    reset = headers.get("X-RateLimit-Reset")
+    if reset:
+        try:
+            ts = int(reset.strip())
+            reset_utc = datetime.fromtimestamp(ts, tz=UTC).strftime(
+                "%Y-%m-%d %H:%M:%S UTC"
+            )
+            parts.append(f"Resets at {reset_utc}")
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    delay = _retry_delay(headers)
+    if delay:
+        parts.append(delay)
+    return ". ".join(parts) + "." if parts else ""
 
 
 def gh_executable():
@@ -45,6 +98,8 @@ def connect():
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
+            "User-Agent": "Kleio (https://github.com/ay-mich/kleio)",
+            "X-GitHub-Api-Version": "2022-11-28",
         },
         timeout=20,
     )
@@ -56,22 +111,42 @@ def get(client, path, **params):
         if params.pop("dated", False)
         else {}
     )
-    try:
-        response = client.get(path, params=params, headers=headers)
-    except httpx.HTTPError:
-        raise RuntimeError(
-            "Could not reach GitHub. Check your connection and retry."
-        ) from None
-    if not response.is_success:
-        hint = {
-            401: "Check GitHub credentials.",
-            403: "Check permissions and API rate limits.",
-            404: "Check repository access and traffic permissions.",
-        }
-        raise RuntimeError(
-            f"GitHub {response.status_code} for {path}. {hint.get(response.status_code, 'Try again later.')}"
+    response = None
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = client.get(path, params=params, headers=headers)
+        except httpx.HTTPError:
+            raise GitHubError(
+                "Could not reach GitHub. Check your connection and retry."
+            ) from None
+        if response.status_code in TRANSIENT_STATUSES and attempt < MAX_RETRIES:
+            time.sleep(0.5 * (2**attempt))
+            continue
+        break
+    if response.is_success:
+        return [] if response.status_code == 204 else response.json()
+    status = response.status_code
+    remaining = (response.headers.get("X-RateLimit-Remaining") or "").strip()
+    has_retry_after = bool((response.headers.get("Retry-After") or "").strip())
+    rate_limited = status == 429 or (
+        status == 403 and (remaining == "0" or has_retry_after)
+    )
+    if rate_limited:
+        detail = _rate_limit_hint(response.headers) or "Try again later."
+        raise GitHubError(
+            f"GitHub {status} rate limit exceeded for {path}. {detail}",
+            status_code=status,
+            rate_limited=True,
         )
-    return [] if response.status_code == 204 else response.json()
+    hint = {
+        401: "Check GitHub credentials.",
+        403: "Check permissions and API rate limits.",
+        404: "Check repository access and traffic permissions.",
+    }
+    raise GitHubError(
+        f"GitHub {status} for {path}. {hint.get(status, 'Try again later.')}",
+        status_code=status,
+    )
 
 
 def pages(client, path, **params):
@@ -104,13 +179,29 @@ def collect(client):
             "stars": repo["stargazers_count"],
             "forks": repo["forks_count"],
         }
+        denied = False
         for key in ("views", "clones", "popular/paths", "popular/referrers"):
-            data[key.split("/")[-1]] = get(client, f"{root}/traffic/{key}")
+            field = key.split("/")[-1]
+            try:
+                data[field] = get(client, f"{root}/traffic/{key}")
+            except GitHubError as exc:
+                if exc.rate_limited or exc.status_code not in (403, 404):
+                    raise
+                data[field] = None
+                denied = True
         data["watchers"] = get(client, root)["subscribers_count"]
-        return data
+        return data, denied
 
     with ThreadPoolExecutor(4) as pool:
-        return owner, list(pool.map(project, projects))
+        results = list(pool.map(project, projects))
+    collected = [item for item, _ in results]
+    denied = [clean(item["name"]) for item, is_denied in results if is_denied]
+    if denied:
+        print(
+            f"kleio: traffic access unavailable for {', '.join(denied)}; showing partial data.",
+            file=sys.stderr,
+        )
+    return owner, collected
 
 
 def details(client, owner, repo, kind, since=None):
