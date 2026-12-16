@@ -372,3 +372,146 @@ def test_all_time_people(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli.app, ["--all-time", "--people", "--no-color"])
     assert result.exit_code != 0
     assert "--all-time" in result.output
+
+
+def test_watch_survives_transient_errors(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+
+    attempts = 0
+    sleeps = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_connect():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("transient network failure")
+        if attempts == 3:
+            raise RuntimeError("temporary api error")
+        return FakeClient()
+
+    def fake_collect(client):
+        updated = sample()
+        updated["stars"] = 9
+        return "user", [updated]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(github, "connect", fake_connect)
+    monkeypatch.setattr(github, "collect", fake_collect)
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+
+    result = CliRunner().invoke(cli.app, ["--watch", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert attempts == 3
+    assert sleeps == [300, 300, 300]
+    assert result.output.count("refresh failed, showing the last saved snapshot.") == 2
+    assert "sample" in result.stdout
+
+
+def test_watch_live_view_survives_subsequent_error(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+
+    calls = 0
+    sleeps = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_details(client, owner, name, kind, since):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise httpx.ReadTimeout("timed out")
+        return [{"account": "sam", "activity": "star"}]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(github, "connect", lambda: FakeClient())
+    monkeypatch.setattr(github, "collect", lambda client: ("user", [sample()]))
+    monkeypatch.setattr(github, "details", fake_details)
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+
+    result = CliRunner().invoke(cli.app, ["--watch", "--people", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert sleeps == [300, 300]
+    assert "refresh failed, showing the last saved snapshot." in result.output
+    assert "sam" in result.stdout
+
+
+def test_watch_without_initial_snapshot_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+
+    def fail():
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(github, "connect", fail)
+    monkeypatch.setattr(
+        cli.time, "sleep", lambda _: pytest.fail("should not sleep without snapshot")
+    )
+    result = CliRunner().invoke(cli.app, ["--watch", "--no-color"])
+    assert result.exit_code == 1
+
+
+def test_offline_reads_stale_snapshot_without_network(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    stale_time = datetime.now(UTC) - timedelta(days=30)
+    history.save(db, "user", [sample()], stale_time)
+
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    monkeypatch.setattr(
+        cli.registries,
+        "public_client",
+        lambda: pytest.fail("unexpected registry client"),
+    )
+
+    result = CliRunner().invoke(cli.app, ["--offline", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert "sample" in result.stdout
+    assert "refresh failed" not in result.output
+
+    pypi_result = CliRunner().invoke(cli.app, ["--offline", "--pypi", "--no-color"])
+    assert pypi_result.exit_code == 0, pypi_result.output
+
+
+def test_offline_without_history_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, ["--offline", "--no-color"])
+    assert result.exit_code == 1
+    assert "No saved local history" in result.output
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--refresh", "--sync", "--watch", "--people", "--releases", "--schedule=status"],
+)
+def test_offline_rejects_live_flags(flag, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, ["--offline", flag, "--no-color"])
+    assert result.exit_code != 0

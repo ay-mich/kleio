@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep `--watch` alive across transient refresh errors by warning and rendering the last saved snapshot, and add `--offline` to read saved history without network requests.
 - Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
 - Skip deleted accounts and duplicate roles in `--people`, stop fetching forks outside the selected period, and reject `--all-time --people` explicitly.
 
