@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report missing or stale macOS scheduled collectors, failed launches and nonzero exit codes in `kleio --schedule status`.
+
 - Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
 - Skip deleted accounts and duplicate roles in `--people`, stop fetching forks outside the selected period, and reject `--all-time --people` explicitly.
 
