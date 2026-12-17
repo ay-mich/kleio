@@ -164,3 +164,25 @@ def test_render_strips_control_and_bidi_characters():
     assert f"{clean(long_bad_repo)[:15]}…" in portfolio
     assert "days reported" in portfolio
     assert clean(bad_scope).strip() in outputs[2]
+
+
+def test_rate_limit_error_does_not_leak_tokens_or_bodies():
+    def fail(request):
+        return httpx.Response(
+            429,
+            headers={
+                "X-RateLimit-Reset": "bad-secret-token-123",
+                "Retry-After": "30",
+            },
+            text="Bearer secret-token-123",
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(fail),
+        base_url="https://example.org",
+        headers={"Authorization": "Bearer secret-token-123"},
+    ) as client:
+        with pytest.raises(RuntimeError) as error:
+            github.get(client, "/user")
+        assert "Retry after 30s" in str(error.value)
+        assert "secret-token-123" not in str(error.value)
