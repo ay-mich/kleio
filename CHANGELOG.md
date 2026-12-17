@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add offline SQLite history backup and integrity-check commands with no-overwrite publication.
+
 - Report missing or stale macOS scheduled collectors, failed launches and nonzero exit codes in `kleio --schedule status`.
 
 - Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.

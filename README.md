@@ -39,6 +39,14 @@ Kleio discovers public repositories owned by your personal account and skips the
 
 ## Commands
 
+Back up existing local history without contacting GitHub: `kleio --backup snapshot.db`.
+Use `kleio --integrity-check` to run SQLite's quick check on the existing database.
+The backup includes committed SQLite history, including WAL data. The destination
+must not exist, and its parent must be an existing trusted non-symlink directory
+on a filesystem supporting hard links. On POSIX, the new file is mode 0600.
+Do not combine these commands with other operations. This is a database-only
+snapshot; it does not include configuration or establish recovery from power loss.
+
 Replace `orbit` with one of your repository names.
 
 | Command | What you get |

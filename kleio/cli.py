@@ -7,6 +7,7 @@ from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from json import JSONDecodeError
 from pathlib import Path
+from typing import Annotated
 
 import httpx
 import typer
@@ -171,6 +172,15 @@ def main(
     csv: bool = typer.Option(False, "--csv"),
     output: str = typer.Option(None, "--export", metavar="json|csv"),
     no_color: bool = typer.Option(False, "--no-color"),
+    backup_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--backup", help="Export a verified SQLite snapshot to a new file."
+        ),
+    ] = None,
+    check_integrity: bool = typer.Option(
+        False, "--integrity-check", help="Check the existing history database offline."
+    ),
 ):
     """Kleio · GitHub traffic, package downloads and local history. Periods use UTC calendar days."""
     home = data_home()
@@ -179,6 +189,45 @@ def main(
         highlight=False,
     )
     try:
+        if backup_path is not None or check_integrity:
+            if (backup_path is not None and check_integrity) or any(
+                [
+                    repo,
+                    today,
+                    week,
+                    month,
+                    year,
+                    all_time,
+                    pypi,
+                    npm,
+                    python_versions,
+                    platforms,
+                    trends,
+                    people,
+                    clones,
+                    visitors,
+                    stars,
+                    referrers,
+                    popular,
+                    releases,
+                    refresh,
+                    sync,
+                    schedule is not None,
+                    watch,
+                    json,
+                    csv,
+                    output is not None,
+                ]
+            ):
+                raise RuntimeError("Use --backup or --integrity-check on its own.")
+            with closing(history.open_readonly(home / "kleio.db")) as db:
+                if backup_path is not None:
+                    history.backup(db, backup_path)
+                    typer.echo("Verified SQLite backup created.")
+                else:
+                    history.integrity_check(db)
+                    typer.echo("SQLite integrity check passed.")
+            return
         days = choose({1: today, 7: week, 30: month, 365: year, 0: all_time})
         kind = choose(
             {
