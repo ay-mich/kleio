@@ -573,3 +573,22 @@ def test_collect_still_raises_on_rate_limit():
     ) as client:
         with pytest.raises(RuntimeError, match="2026-04-20 00:00:00 UTC"):
             github.collect(client)
+
+
+def test_restored_access_does_not_backfill_denied_days(tmp_path):
+    db = history.database(tmp_path / "history.db")
+    try:
+        partial = sample()
+        partial["views"] = None
+        history.save(db, "user", [partial], NOW - timedelta(days=14))
+        history.save(db, "user", [sample()], NOW)
+        row = history.report(db, history.load(db), 30, NOW.date())["projects"][0]
+        assert row["views_days"] == 14
+        assert row["clones_days"] == 28
+        assert row["daily"]["2026-04-06"]["views"] is None
+    finally:
+        db.close()
+
+
+def test_invalid_retry_delay():
+    assert github._retry_delay({"Retry-After": "1e999"}) is None

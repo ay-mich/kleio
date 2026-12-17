@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep missing traffic separate from measured zeroes after permissions return and ignore invalid retry delays.
 - Send `User-Agent` and `X-GitHub-Api-Version: 2022-11-28` on GitHub API requests, retry transient `502`/`503`/`504` responses, surface UTC rate-limit reset and retry hints on `403`/`429`, and allow partial portfolio collection when individual repositories deny traffic access (`403`/`404`).
 - Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
 - Skip deleted accounts and duplicate roles in `--people`, stop fetching forks outside the selected period, and reject `--all-time --people` explicitly.

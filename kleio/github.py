@@ -32,7 +32,7 @@ def _retry_delay(headers):
     try:
         seconds = max(0, round(float(text)))
         return f"Retry after {seconds}s"
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
     try:
         parsed = parsedate_to_datetime(text)
