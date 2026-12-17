@@ -56,12 +56,12 @@ def render_registry(c, report, dedicated, trends):
     c.print()
     c.print(
         Text.assemble(
-            ("  " + name + " · " + METRICS[metric], "bold cyan"),
-            (f"    through {report['through']} UTC", "dim"),
+            ("  " + clean(name) + " · " + METRICS[metric], "bold cyan"),
+            (f"    through {clean(str(report['through']))} UTC", "dim"),
         )
     )
     for warning in report["warnings"]:
-        c.print(Text("  " + warning, "yellow"))
+        c.print(Text("  " + clean(warning), "yellow"))
     if not packages:
         c.print(
             "  No linked packages. Check the project metadata or registries.toml.",
@@ -122,7 +122,7 @@ def render_registry(c, report, dedicated, trends):
                     share = p["downloads"] / total
                     c.print(
                         Text.assemble(
-                            (f"  {p['package'][:17]:17}", ""),
+                            (f"  {clean(p['package'])[:17]:17}", ""),
                             (f"{share:6.1%}  ", "dim"),
                             ("━" * round(share * min(46, c.width - 31)), "cyan"),
                         )
@@ -131,7 +131,7 @@ def render_registry(c, report, dedicated, trends):
         for p in packages:
             c.print(
                 Text.assemble(
-                    ("  " + p["package"], "bold"),
+                    ("  " + clean(p["package"]), "bold"),
                     (
                         "  " + (num(p["downloads"]) if p["daily"] else p["status"]),
                         "dim",
@@ -150,10 +150,11 @@ def render_registry(c, report, dedicated, trends):
         c.print("  Daily downloads", style="bold")
         for p in packages:
             if p["daily"]:
+                pkg = clean(p["package"])
                 c.print(
                     Text.assemble(
-                        ("  " + p["package"] + "  ", "bold"),
-                        chart(p, report, max(1, c.width - len(p["package"]) - 7)),
+                        ("  " + pkg + "  ", "bold"),
+                        chart(p, report, max(1, c.width - len(pkg) - 7)),
                     )
                 )
                 delta = p.get("comparison")
@@ -177,12 +178,13 @@ def render_registry(c, report, dedicated, trends):
                         )
                     )
     for p in packages:
+        pkg = clean(p["package"])
         if p["status"] in ("limited", "unavailable") or (
             p["daily"] and p["status"] != "ok"
         ):
             c.print(
                 Text(
-                    f"  {p['package']} · {p['status']} · last data {p['latest'] or '—'}",
+                    f"  {pkg} · {p['status']} · last data {p['latest'] or '—'}",
                     "yellow",
                 )
             )
@@ -191,14 +193,14 @@ def render_registry(c, report, dedicated, trends):
         ):
             c.print(
                 Text(
-                    f"  {p['package']} · {p['reported_days']} days reported · latest {p['latest']}",
+                    f"  {pkg} · {p['reported_days']} days reported · latest {p['latest']}",
                     "dim",
                 )
             )
         if p["status"] == "ok" and not p["daily"]:
             c.print(
                 Text(
-                    f"  {p['package']} · no reports in range · latest {p['latest']}",
+                    f"  {pkg} · no reports in range · latest {p['latest']}",
                     "dim",
                 )
             )

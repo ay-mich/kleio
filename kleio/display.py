@@ -157,10 +157,10 @@ def render(c, data, kind):
         Text.assemble(
             ("  kleio", "bold cyan"),
             ("  /  ", "dim"),
-            (data["owner"], "bold"),
+            (clean(data["owner"]), "bold"),
             (
                 "    "
-                + data["period"]
+                + clean(data["period"])
                 + (" UTC" if width > 48 and data["period"] != "Current" else ""),
                 "dim",
             ),
@@ -211,7 +211,7 @@ def render(c, data, kind):
             or kind in ("stars", "visitors", "clones")
         ):
             for r in projects:
-                c.print(Text("  " + r["name"], style="bold"))
+                c.print(Text("  " + clean(r["name"]), style="bold"))
                 for k in ["views", "clones", "stars", "forks", "watchers"]:
                     if k not in fields and kind in ("stars", "visitors", "clones"):
                         continue
@@ -257,16 +257,21 @@ def render(c, data, kind):
                     if r["clones"] is None:
                         continue
                     share = r["clones"] / total
+                    name = clean(r["name"])
+                    if len(name) > 16:
+                        name = name[:15] + "…"
                     c.print(
                         Text.assemble(
-                            (f"  {r['name'][:16]:16} ", ""),
+                            (f"  {name:16} ", ""),
                             (f"{share:5.1%}  ", "dim"),
                             ("━" * round(share * min(50, width - 30)), ACCENT),
                         )
                     )
         last = {max(r["daily"], default=None) for r in projects}
         if len(last) == 1 and None not in last:
-            c.print(f"  Latest traffic · {last.pop()} UTC", style="dim")
+            c.print(
+                Text(f"  Latest traffic · {clean(str(last.pop()))} UTC", style="dim")
+            )
         if data["period"] != "GitHub · 14 days":
             coverage = {(r["views_days"], r["clones_days"]) for r in projects}
             if coverage == {(0, 0)}:
@@ -280,7 +285,7 @@ def render(c, data, kind):
                 for r in projects:
                     c.print(
                         Text(
-                            f"  {r['name']} · days reported · views {r['views_days']} / clones {r['clones_days']}",
+                            f"  {clean(r['name'])} · days reported · views {r['views_days']} / clones {r['clones_days']}",
                             style="dim",
                         )
                     )
@@ -288,7 +293,12 @@ def render(c, data, kind):
         render_registry(c, report, False, kind == "trends")
     if "detail" in data:
         cols = ["name"] + data["columns"]
-        c.print(Text("  " + kind.title() + " · " + data["scope"], style="bold"))
+        c.print(
+            Text(
+                "  " + clean(kind.title()) + " · " + clean(data["scope"]),
+                style="bold",
+            )
+        )
         if data["detail"]:
             table(
                 c,

@@ -121,6 +121,8 @@ kleio --schedule off
 
 Built-in jobs run as your signed-in user. The first run follows the interval. Use `kleio --sync` for an immediate silent collection. Each sync updates overlapping dates in place. Gaps beyond GitHub's window cannot be backfilled.
 
+After switching from `kleio` to `kleio-cli` or moving a macOS installation, run `kleio --schedule status`. Reapply your interval (for example, `kleio --schedule 12h`) from the current installation with the same `KLEIO_HOME`. If collection itself exited with an error, inspect the local `sync.log` before retrying.
+
 Disable scheduling before uninstalling or moving the installation. Turning it off preserves your history.
 
 ## Privacy and storage
