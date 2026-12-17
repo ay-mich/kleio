@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add offline SQLite history backup and integrity-check commands with no-overwrite publication.
+
 - Keep missing traffic separate from measured zeroes after permissions return and ignore invalid retry delays.
 - Send `User-Agent` and `X-GitHub-Api-Version: 2022-11-28` on GitHub API requests, retry transient `502`/`503`/`504` responses, surface UTC rate-limit reset and retry hints on `403`/`429`, and allow partial portfolio collection when individual repositories deny traffic access (`403`/`404`).
 - Keep `--watch` alive across transient refresh errors by warning and rendering the last saved snapshot, and add `--offline` to read saved history without network requests.

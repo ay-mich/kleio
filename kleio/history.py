@@ -3,6 +3,10 @@ import os
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
+from .backup import backup as backup
+from .backup import integrity_check as integrity_check
+from .backup import open_readonly as open_readonly
+
 
 def _utc_date(value):
     dt = datetime.fromisoformat(value) if isinstance(value, str) else value
