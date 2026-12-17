@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sanitize owner, repository names, and detail scopes across all terminal render paths and truncate long Clone share names with an ellipsis.
 - Report missing or stale macOS scheduled collectors, failed launches and nonzero exit codes in `kleio --schedule status`.
 
 - Preserve recorded zero-traffic days as `0` in `history` and `display` so trend deltas, portfolio sparklines, and period totals render across zero-traffic days while keeping unrecorded gaps `None`.
