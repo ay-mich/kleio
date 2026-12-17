@@ -372,3 +372,366 @@ def test_all_time_people(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli.app, ["--all-time", "--people", "--no-color"])
     assert result.exit_code != 0
     assert "--all-time" in result.output
+
+
+def test_watch_survives_transient_errors(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+
+    attempts = 0
+    sleeps = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_connect():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("transient network failure")
+        if attempts == 3:
+            raise RuntimeError("temporary api error")
+        return FakeClient()
+
+    def fake_collect(client):
+        updated = sample()
+        updated["stars"] = 9
+        return "user", [updated]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(github, "connect", fake_connect)
+    monkeypatch.setattr(github, "collect", fake_collect)
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+
+    result = CliRunner().invoke(cli.app, ["--watch", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert attempts == 3
+    assert sleeps == [300, 300, 300]
+    assert result.output.count("refresh failed, showing the last saved snapshot.") == 2
+    assert "sample" in result.stdout
+
+
+def test_watch_live_view_survives_subsequent_error(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+
+    calls = 0
+    sleeps = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_details(client, owner, name, kind, since):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise httpx.ReadTimeout("timed out")
+        return [{"account": "sam", "activity": "star"}]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(github, "connect", lambda: FakeClient())
+    monkeypatch.setattr(github, "collect", lambda client: ("user", [sample()]))
+    monkeypatch.setattr(github, "details", fake_details)
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+
+    result = CliRunner().invoke(cli.app, ["--watch", "--people", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert sleeps == [300, 300]
+    assert "refresh failed, showing the last saved snapshot." in result.output
+    assert "sam" in result.stdout
+
+
+def test_watch_without_initial_snapshot_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+
+    def fail():
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(github, "connect", fail)
+    monkeypatch.setattr(
+        cli.time, "sleep", lambda _: pytest.fail("should not sleep without snapshot")
+    )
+    result = CliRunner().invoke(cli.app, ["--watch", "--no-color"])
+    assert result.exit_code == 1
+
+
+def test_offline_reads_stale_snapshot_without_network(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    stale_time = datetime.now(UTC) - timedelta(days=30)
+    history.save(db, "user", [sample()], stale_time)
+
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    monkeypatch.setattr(
+        cli.registries,
+        "public_client",
+        lambda: pytest.fail("unexpected registry client"),
+    )
+
+    result = CliRunner().invoke(cli.app, ["--offline", "--no-color"])
+    assert result.exit_code == 0, result.output
+    assert "sample" in result.stdout
+    assert "refresh failed" not in result.output
+
+    pypi_result = CliRunner().invoke(cli.app, ["--offline", "--pypi", "--no-color"])
+    assert pypi_result.exit_code == 0, pypi_result.output
+
+
+def test_offline_without_history_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, ["--offline", "--no-color"])
+    assert result.exit_code == 1
+    assert "No saved local history" in result.output
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--refresh", "--sync", "--watch", "--people", "--releases", "--schedule=status"],
+)
+def test_offline_rejects_live_flags(flag, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, ["--offline", flag, "--no-color"])
+    assert result.exit_code != 0
+
+
+def test_connect_sends_explicit_headers(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "ghp_synthetic_test_token")
+    with github.connect() as client:
+        assert (
+            client.headers["User-Agent"] == "Kleio (https://github.com/ay-mich/kleio)"
+        )
+        assert client.headers["X-GitHub-Api-Version"] == "2022-11-28"
+        assert client.headers["Accept"] == "application/vnd.github+json"
+
+
+def test_get_retries_transient_5xx_with_bounded_backoff(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(github.time, "sleep", sleeps.append)
+
+    statuses = iter([502, 503, 200])
+
+    def succeed_after_retries(req):
+        code = next(statuses)
+        return httpx.Response(code, json={"login": "user"} if code == 200 else {})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(succeed_after_retries),
+        base_url="https://example.org",
+    ) as client:
+        assert github.get(client, "/user") == {"login": "user"}
+    assert sleeps == [0.5, 1.0]
+
+    sleeps.clear()
+    attempts = 0
+
+    def always_504(req):
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(504)
+
+    with httpx.Client(
+        transport=httpx.MockTransport(always_504),
+        base_url="https://example.org",
+    ) as client:
+        with pytest.raises(RuntimeError, match="GitHub 504 for /user"):
+            github.get(client, "/user")
+    assert attempts == 3
+    assert sleeps == [0.5, 1.0]
+
+
+def test_get_rate_limit_headers():
+    def handle_403(req):
+        return httpx.Response(
+            403,
+            headers={
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "1776643200",
+            },
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle_403), base_url="https://example.org"
+    ) as client:
+        with pytest.raises(RuntimeError, match="2026-04-20 00:00:00 UTC"):
+            github.get(client, "/user")
+
+    def handle_429(req):
+        return httpx.Response(429, headers={"Retry-After": "45"})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle_429), base_url="https://example.org"
+    ) as client:
+        with pytest.raises(RuntimeError, match="Retry after 45s"):
+            github.get(client, "/user")
+
+
+def test_collect_partial_traffic_access(tmp_path, capsys):
+    def handle(req):
+        path = req.url.path
+        if path == "/user":
+            return httpx.Response(200, json={"login": "user"})
+        if path == "/user/repos":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 1,
+                        "name": "alpha",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/alpha",
+                        "forks_count": 2,
+                        "stargazers_count": 5,
+                    },
+                    {
+                        "id": 2,
+                        "name": "beta",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/beta",
+                        "forks_count": 1,
+                        "stargazers_count": 3,
+                    },
+                ],
+            )
+        if path == "/repos/user/alpha/traffic/views":
+            return httpx.Response(
+                200,
+                json={
+                    "count": 10,
+                    "uniques": 4,
+                    "views": [
+                        {
+                            "timestamp": "2026-04-20T00:00:00Z",
+                            "count": 10,
+                            "uniques": 4,
+                        }
+                    ],
+                },
+            )
+        if path == "/repos/user/alpha/traffic/clones":
+            return httpx.Response(
+                200,
+                json={
+                    "count": 6,
+                    "uniques": 2,
+                    "clones": [
+                        {"timestamp": "2026-04-20T00:00:00Z", "count": 6, "uniques": 2}
+                    ],
+                },
+            )
+        if path.startswith("/repos/user/alpha/traffic/popular/"):
+            return httpx.Response(200, json=[])
+        if path.startswith("/repos/user/beta/traffic/"):
+            status = 404 if path.endswith("/referrers") else 403
+            return httpx.Response(status)
+        if path in ("/repos/user/alpha", "/repos/user/beta"):
+            return httpx.Response(200, json={"subscribers_count": 1})
+        raise AssertionError(f"Unexpected path {path}")
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle), base_url="https://example.org"
+    ) as client:
+        owner, projects = github.collect(client)
+
+    assert owner == "user"
+    by_name = {p["name"]: p for p in projects}
+    assert by_name["alpha"]["views"]["count"] == 10
+    assert by_name["beta"]["views"] is None
+    assert by_name["beta"]["clones"] is None
+    assert by_name["beta"]["stars"] == 3
+    err = capsys.readouterr().err
+    assert "beta" in err
+    assert "partial data" in err
+
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        history.save(conn, owner, projects, NOW)
+        snap = history.load(conn)
+        for days in (None, 7):
+            report = history.report(conn, snap, days, NOW.date())
+            rep_by_name = {p["name"]: p for p in report["projects"]}
+            assert rep_by_name["alpha"]["views"] == 10
+            assert rep_by_name["beta"]["views"] is None
+            assert rep_by_name["beta"]["clones"] is None
+        out = _rendered(history.report(conn, snap, None, NOW.date()))
+        assert "* Some projects have no reported data." in out
+    finally:
+        conn.close()
+
+
+def test_collect_still_raises_on_rate_limit():
+    def handle(req):
+        path = req.url.path
+        if path == "/user":
+            return httpx.Response(200, json={"login": "user"})
+        if path == "/user/repos":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 1,
+                        "name": "alpha",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/alpha",
+                        "forks_count": 0,
+                        "stargazers_count": 1,
+                    }
+                ],
+            )
+        return httpx.Response(
+            403,
+            headers={
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "1776643200",
+            },
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle), base_url="https://example.org"
+    ) as client:
+        with pytest.raises(RuntimeError, match="2026-04-20 00:00:00 UTC"):
+            github.collect(client)
+
+
+def test_restored_access_does_not_backfill_denied_days(tmp_path):
+    db = history.database(tmp_path / "history.db")
+    try:
+        partial = sample()
+        partial["views"] = None
+        history.save(db, "user", [partial], NOW - timedelta(days=14))
+        history.save(db, "user", [sample()], NOW)
+        row = history.report(db, history.load(db), 30, NOW.date())["projects"][0]
+        assert row["views_days"] == 14
+        assert row["clones_days"] == 28
+        assert row["daily"]["2026-04-06"]["views"] is None
+    finally:
+        db.close()
+
+
+def test_invalid_retry_delay():
+    assert github._retry_delay({"Retry-After": "1e999"}) is None

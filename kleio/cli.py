@@ -27,7 +27,21 @@ def choose(options, default=None):
     return chosen[0] if chosen else default
 
 
-def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
+def read(
+    db,
+    refresh,
+    days,
+    repo,
+    kind,
+    registry=None,
+    metric="downloads",
+    offline=False,
+    watch=False,
+):
+    if offline and (refresh or kind in ("people", "releases")):
+        raise RuntimeError(
+            "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
+        )
     if kind == "people" and days == 0:
         raise RuntimeError("Use --people without --all-time or choose a finite period.")
     collected = False
@@ -35,7 +49,7 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
     stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(
         hours=6
     )
-    if refresh or not snap or stale:
+    if not offline and (refresh or watch or not snap or stale):
         try:
             with github.connect() as client:
                 owner, projects = github.collect(client)
@@ -49,6 +63,8 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
                 file=sys.stderr,
             )
         snap = history.load(db)
+    if not snap:
+        raise RuntimeError("No saved local history. Run kleio online first.")
     data = history.report(db, snap, days, datetime.now(UTC).date(), repo)
     if collected or registry or kind in (None, "trends"):
         registries.initialize(db)
@@ -58,7 +74,7 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
                 continue
             with (
                 registries.public_client()
-                if collected or registry == key
+                if not offline and (collected or registry == key)
                 else nullcontext() as public
             ):
                 links, warnings = registries.sync(
@@ -79,7 +95,7 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
     raw = {p["name"]: p for p in snap[2]}
     if len(data["projects"]) == 1 and not kind:
         for key in ["paths", "referrers"]:
-            data[key] = raw[data["projects"][0]["name"]][key]
+            data[key] = raw[data["projects"][0]["name"]][key] or []
     if kind in ("people", "releases", "popular", "referrers"):
         data["detail"] = []
         live = kind in ("people", "releases")
@@ -113,7 +129,9 @@ def read(db, refresh, days, repo, kind, registry=None, metric="downloads"):
                 data["period"] = "Current"
         else:
             for r in data["projects"]:
-                for item in raw[r["name"]]["paths" if kind == "popular" else kind]:
+                for item in (
+                    raw[r["name"]]["paths" if kind == "popular" else kind] or []
+                ):
                     data["detail"].append({"name": r["name"], **item})
     return data
 
@@ -160,6 +178,9 @@ def main(
     releases: bool = typer.Option(False, "--releases", help="Release asset downloads"),
     refresh: bool = typer.Option(
         False, "--refresh", help="Collect fresh data before displaying."
+    ),
+    offline: bool = typer.Option(
+        False, "--offline", help="Show saved local history without network requests."
     ),
     sync: bool = typer.Option(False, "--sync", help="Collect all projects silently."),
     schedule: str = typer.Option(
@@ -255,21 +276,46 @@ def main(
         ):
             raise RuntimeError("Use one of --json or --csv without --watch.")
         if schedule is not None:
-            if any([repo, kind, days is not None, watch, refresh, sync, fmt]):
+            if any([repo, kind, days is not None, watch, refresh, offline, sync, fmt]):
                 raise RuntimeError("Use --schedule on its own.")
             console.print(configure(schedule, home), markup=False)
             return
-        if sync and any([repo, kind, days is not None, watch, fmt]):
+        if offline and (refresh or sync or watch or kind in ("people", "releases")):
+            raise RuntimeError(
+                "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
+            )
+        if sync and any([repo, kind, days is not None, watch, fmt, offline]):
             raise RuntimeError("Use --sync on its own.")
         if days is not None and kind in ("releases", "popular", "referrers"):
             raise RuntimeError(
                 "GitHub does not provide selectable traffic periods for this view. Omit the period."
             )
+        last_data = None
+        first_tick = True
         with closing(history.database(home / "kleio.db")) as db:
             while True:
-                data = read(
-                    db, refresh or watch or sync, days, repo, kind, registry, metric
-                )
+                try:
+                    data = read(
+                        db,
+                        (refresh and first_tick) or sync,
+                        days,
+                        repo,
+                        kind,
+                        registry,
+                        metric,
+                        offline=offline,
+                        watch=watch,
+                    )
+                    last_data = data
+                except (httpx.HTTPError, RuntimeError, ValueError):
+                    if not watch or last_data is None:
+                        raise
+                    print(
+                        "kleio: refresh failed, showing the last saved snapshot.",
+                        file=sys.stderr,
+                    )
+                    data = last_data
+                first_tick = False
                 if sync:
                     return
                 if fmt:
