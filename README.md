@@ -60,6 +60,7 @@ Replace `orbit` with one of your repository names.
 | `kleio --releases` | Downloads of attached release assets |
 | `kleio --referrers` or `kleio --popular` | Top referring sites or pages for GitHub's 14-day window |
 | `kleio --watch` | Refresh every five minutes until Ctrl-C |
+| `kleio --offline` | Show saved local history without network requests |
 | `kleio --help` | All options |
 
 Use `--no-color` for plain text. For scripts, use `--json` or `--csv` (also available as `--export json` and `--export csv`).
@@ -119,6 +120,8 @@ kleio --schedule off
 | Linux | Run `kleio --sync` from your scheduler | `~/.local/share/kleio` |
 
 Built-in jobs run as your signed-in user. The first run follows the interval. Use `kleio --sync` for an immediate silent collection. Each sync updates overlapping dates in place. Gaps beyond GitHub's window cannot be backfilled.
+
+After switching from `kleio` to `kleio-cli` or moving a macOS installation, run `kleio --schedule status`. Reapply your interval (for example, `kleio --schedule 12h`) from the current installation with the same `KLEIO_HOME`. If collection itself exited with an error, inspect the local `sync.log` before retrying.
 
 Disable scheduling before uninstalling or moving the installation. Turning it off preserves your history.
 

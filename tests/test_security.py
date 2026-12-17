@@ -1,13 +1,15 @@
 import csv
+import io
 import os
 from contextlib import closing
 
 import httpx
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from kleio import cli, github, history
-from kleio.display import clean, export
+from kleio.display import clean, export, render
 
 
 def test_bad_credential_does_not_reach_logs_or_cache(tmp_path, monkeypatch):
@@ -66,6 +68,102 @@ def test_csv_cells(value):
 
 def test_control_characters():
     assert clean("ok\x1b\n\x9b\u202e") == "ok    "
+
+
+def _render_text(data, kind=None, width=96):
+    buf = io.StringIO()
+    console = Console(file=buf, width=width, color_system=None, highlight=False)
+    render(console, data, kind)
+    return buf.getvalue()
+
+
+def test_render_strips_control_and_bidi_characters():
+    bad_owner = "octo\x1b[31m\u202eowner\x9b"
+    bad_repo = "repo\x1b[2J\u2066-one"
+    long_bad_repo = "very-long\x07\u202d-repository-name"
+    bad_scope = "Current\x1b[31m \u202escope\x9b"
+    base = {
+        "owner": bad_owner,
+        "period": "30 days",
+        "synced": "2026-04-18T12:00:00+00:00",
+        "projects": [
+            {
+                "name": bad_repo,
+                "views": 10,
+                "visitors": 5,
+                "clones": 8,
+                "cloners": 4,
+                "stars": 3,
+                "forks": 1,
+                "watchers": 1,
+                "views_days": 2,
+                "clones_days": 2,
+                "daily": {
+                    "2026-04-17": {"views": 4, "clones": 3},
+                    "2026-04-18": {"views": 6, "clones": 5},
+                },
+                "history": {
+                    "2026-04-17": {"stars": 2, "forks": 1, "watchers": 1},
+                    "2026-04-18": {"stars": 3, "forks": 1, "watchers": 1},
+                },
+            },
+            {
+                "name": long_bad_repo,
+                "views": 4,
+                "visitors": 2,
+                "clones": 2,
+                "cloners": 1,
+                "stars": 1,
+                "forks": 0,
+                "watchers": 0,
+                "views_days": 1,
+                "clones_days": 1,
+                "daily": {
+                    "2026-04-18": {"views": 4, "clones": 2},
+                },
+                "history": {
+                    "2026-04-18": {"stars": 1, "forks": 0, "watchers": 0},
+                },
+            },
+        ],
+        "registries": {
+            "pypi": {
+                "provider": "pypi",
+                "metric": "downloads",
+                "days": 30,
+                "start": "2026-04-01",
+                "through": "2026-04-18",
+                "warnings": [f"{bad_repo}: discovery unavailable"],
+                "packages": [],
+            }
+        },
+    }
+    detail = {
+        **base,
+        "scope": bad_scope,
+        "columns": ["account", "activity"],
+        "detail": [
+            {"name": bad_repo, "account": "sam\x1b[31m\u202e", "activity": "star"}
+        ],
+    }
+
+    outputs = [
+        _render_text(base),
+        _render_text(base, kind="trends"),
+        _render_text(detail, kind="people"),
+    ]
+    forbidden = ("\x1b", "\x9b", "\x07", "\u202e", "\u202d", "\u2066")
+    for output in outputs:
+        for seq in forbidden:
+            assert seq not in output
+        assert clean(bad_owner).strip() in output
+        assert clean(bad_repo) in output
+
+    portfolio = outputs[0]
+    assert "Clone share" in portfolio
+    assert f"{clean(long_bad_repo)[:15]}…" in portfolio
+    assert "days reported" in portfolio
+    assert clean(bad_scope).strip() in outputs[2]
 
 
 def test_rate_limit_error_does_not_leak_tokens_or_bodies():

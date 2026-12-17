@@ -75,19 +75,53 @@ def _mac(value, home, gh, interval):
     if AGENT.is_symlink():
         raise RuntimeError("Refusing to manage a symlinked LaunchAgent.")
     previous = AGENT.read_bytes() if AGENT.exists() else None
-    active = ctl("print", domain + "/" + LABEL).returncode == 0
+    job = ctl("print", domain + "/" + LABEL)
+    active = job.returncode == 0
     if value == "status":
         if not previous:
             return "Schedule off" if not active else "Loaded without a schedule file"
         try:
             config = plistlib.loads(previous)
-            hours = config["StartInterval"] // 3600
+            interval = config["StartInterval"]
+            args = config["ProgramArguments"]
+            if (
+                type(interval) is not int
+                or interval % 3600
+                or not 3600 <= interval <= 86400
+                or not isinstance(args, list)
+                or not args
+                or not isinstance(args[0], str)
+                or not Path(args[0]).is_absolute()
+            ):
+                raise ValueError
+            hours = interval // 3600
             log = config.get("StandardErrorPath", home / "sync.log")
-        except (plistlib.InvalidFileException, KeyError, TypeError):
+        except (plistlib.InvalidFileException, KeyError, TypeError, ValueError):
             raise RuntimeError(
                 "Invalid Kleio LaunchAgent. Set the schedule again."
             ) from None
-        return f"{'Enabled' if active else 'Not loaded'} · every {hours}h · {log}"
+        issues = []
+        executable = Path(args[0])
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            issues.append("Missing or non-executable Python")
+        # Different uv environments can symlink to the same base interpreter.
+        elif executable != Path(sys.executable):
+            issues.append("Stale installation")
+        if not active:
+            issues.append("Not loaded")
+        else:
+            info = job.stdout or ""
+            loaded = re.search(r"(?m)^\s*program = (.+)$", info)
+            if loaded and loaded[1].strip() != str(executable):
+                issues.append("Loaded installation differs from schedule file")
+            if re.search(r"(?m)^\s*(?:job )?state = spawn failed", info):
+                issues.append("Spawn failed")
+            code = re.search(r"(?m)^\s*last exit code = (-?\d+)", info)
+            if code and int(code[1]):
+                issues.append(f"Last exit code {code[1]}")
+        state = " · ".join(issues) if issues else "Enabled"
+        repair = f" · Reconfigure with kleio --schedule {hours}h" if issues else ""
+        return f"{state} · every {hours}h · {log}{repair}"
     if value != "off":
         config = plistlib.dumps(
             {

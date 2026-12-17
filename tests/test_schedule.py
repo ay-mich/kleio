@@ -34,7 +34,7 @@ def test_schedule(tmp_path, monkeypatch):
 
     def fake(args, **kwargs):
         calls.append(args)
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr(schedule.subprocess, "run", fake)
     assert schedule.schedule("12h", tmp_path) == "Collection enabled every 12h"
@@ -152,3 +152,41 @@ def test_windows_builds_unprivileged_task(isolate, monkeypatch, tmp_path):
 
     monkeypatch.setattr(schedule.subprocess, "run", simulate)
     schedule.schedule("12h", tmp_path / "Kleio data & $home")
+
+
+@pytest.mark.parametrize(
+    ("job", "expected"),
+    [
+        ("job state = spawn failed\nlast exit code = 78: EX_CONFIG", "Spawn failed"),
+        ("last exit code = 1", "Last exit code 1"),
+        ("program = /old/bin/python", "Loaded installation differs"),
+    ],
+)
+def test_failed_launch(tmp_path, monkeypatch, job, expected):
+    monkeypatch.setattr(
+        schedule.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=job),
+    )
+    schedule.schedule("12h", tmp_path)
+    state = schedule.schedule("status", tmp_path)
+    assert expected in state and "Enabled" not in state
+    assert "kleio --schedule 12h" in state
+
+
+def test_moved_installation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        schedule.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="last exit code = 0"),
+    )
+    schedule.schedule("12h", tmp_path)
+    assert "Enabled" in schedule.schedule("status", tmp_path)
+    old = tmp_path / "old-python"
+    config = plistlib.loads(schedule.AGENT.read_bytes())
+    config["ProgramArguments"][0] = str(old)
+    schedule.AGENT.write_bytes(plistlib.dumps(config))
+    assert "Missing" in schedule.schedule("status", tmp_path)
+    old.write_text("")
+    old.chmod(0o755)
+    assert "Stale installation" in schedule.schedule("status", tmp_path)
