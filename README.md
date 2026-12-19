@@ -69,6 +69,7 @@ Replace `orbit` with one of your repository names.
 | `kleio --referrers` or `kleio --popular` | Top referring sites or pages for GitHub's 14-day window |
 | `kleio --watch` | Refresh every five minutes until Ctrl-C |
 | `kleio --offline` | Show saved local history without network requests |
+| `kleio --version` | Show the installed version |
 | `kleio --help` | All options |
 
 Use `--no-color` for plain text. For scripts, use `--json` or `--csv` (also available as `--export json` and `--export csv`).
