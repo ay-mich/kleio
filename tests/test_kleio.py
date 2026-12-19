@@ -735,3 +735,24 @@ def test_restored_access_does_not_backfill_denied_days(tmp_path):
 
 def test_invalid_retry_delay():
     assert github._retry_delay({"Retry-After": "1e999"}) is None
+
+
+def test_database_enables_wal_and_busy_timeout(tmp_path):
+    path = tmp_path / "kleio.db"
+    writer = history.database(path)
+    try:
+        assert writer.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert writer.execute("PRAGMA busy_timeout").fetchone() == (15000,)
+        history.save(writer, "user", [sample()], NOW)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT OR REPLACE INTO counts VALUES ('user', 1, '2026-04-21', 9, 1, 1)"
+        )
+        reader = history.database(path)
+        try:
+            assert history.load(reader)[0] == "user"
+        finally:
+            reader.close()
+        writer.rollback()
+    finally:
+        writer.close()
