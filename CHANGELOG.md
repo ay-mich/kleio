@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Expose `kleio.__version__`, add eager `--version` / `-V` CLI flags, and accept case-insensitive `--export` values (`JSON`, `CSV`).
 - Add offline SQLite history backup and integrity-check commands with no-overwrite publication.
 
 - Keep missing traffic separate from measured zeroes after permissions return and ignore invalid retry delays.

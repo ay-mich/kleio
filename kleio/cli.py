@@ -13,11 +13,17 @@ import httpx
 import typer
 from rich.console import Console
 
-from . import github, history, registries
+from . import __version__, github, history, registries
 from .display import export, render
 from .schedule import schedule as configure
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+
+
+def _version_callback(value: bool):
+    if value:
+        typer.echo(f"kleio {__version__}")
+        raise typer.Exit()
 
 
 def choose(options, default=None):
@@ -202,6 +208,14 @@ def main(
     check_integrity: bool = typer.Option(
         False, "--integrity-check", help="Check the existing history database offline."
     ),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show the version and exit.",
+    ),
 ):
     """Kleio · GitHub traffic, package downloads and local history. Periods use UTC calendar days."""
     home = data_home()
@@ -268,9 +282,10 @@ def main(
             raise RuntimeError(
                 "Combine a package registry with a period, --trends or an export format."
             )
-        fmt = choose({"json": json, "csv": csv}, output)
+        normalized_output = output.strip().lower() if output is not None else None
+        fmt = choose({"json": json, "csv": csv}, normalized_output)
         if (
-            (output and (json or csv))
+            (output is not None and (json or csv))
             or fmt not in (None, "json", "csv")
             or (watch and fmt)
         ):
