@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a frozen `v0.1.0` SQLite compatibility fixture and migration regression tests covering `history.load()`, `history.report()`, `history.save()`, and offline CLI read commands.
 - Add offline SQLite history backup and integrity-check commands with no-overwrite publication.
 
 - Keep missing traffic separate from measured zeroes after permissions return and ignore invalid retry delays.
