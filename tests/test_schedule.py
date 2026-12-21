@@ -190,3 +190,48 @@ def test_moved_installation(tmp_path, monkeypatch):
     old.write_text("")
     old.chmod(0o755)
     assert "Stale installation" in schedule.schedule("status", tmp_path)
+
+
+def test_gh_auth_probe_timeout(tmp_path, monkeypatch):
+    seen_timeouts = []
+
+    def fake(args, **kwargs):
+        if args[1:3] == ["auth", "token"]:
+            seen_timeouts.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(schedule.subprocess, "run", fake)
+    with pytest.raises(RuntimeError, match="saved gh auth login credentials"):
+        schedule.schedule("12h", tmp_path)
+    assert seen_timeouts == [10]
+
+
+def test_mac_bootout_already_unloaded(tmp_path, monkeypatch):
+    schedule.AGENT.write_bytes(plistlib.dumps({"StartInterval": 43200}))
+    print_calls = 0
+
+    def fake_race(args, **kwargs):
+        nonlocal print_calls
+        if args[1] == "print":
+            print_calls += 1
+            return SimpleNamespace(returncode=0 if print_calls == 1 else 113, stdout="")
+        if args[1] == "bootout":
+            return SimpleNamespace(returncode=113, stderr="")
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(schedule.subprocess, "run", fake_race)
+    assert schedule.schedule("off", tmp_path) == schedule.OFF
+    assert not schedule.AGENT.exists()
+    assert print_calls == 2
+
+    def fake_real_failure(args, **kwargs):
+        if args[1] == "print":
+            return SimpleNamespace(returncode=0, stdout="")
+        if args[1] == "bootout":
+            return SimpleNamespace(returncode=1, stderr="Operation not permitted")
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(schedule.subprocess, "run", fake_real_failure)
+    with pytest.raises(RuntimeError, match="Could not unload"):
+        schedule.schedule("off", tmp_path)

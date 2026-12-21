@@ -791,3 +791,24 @@ def test_export_flag_case_insensitive(flag_value, expected, db, tmp_path, monkey
         assert json.loads(upper_result.stdout)["owner"] == "user"
     else:
         assert upper_result.stdout.startswith("owner,period")
+
+
+def test_database_enables_wal_and_busy_timeout(tmp_path):
+    path = tmp_path / "kleio.db"
+    writer = history.database(path)
+    try:
+        assert writer.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert writer.execute("PRAGMA busy_timeout").fetchone() == (15000,)
+        history.save(writer, "user", [sample()], NOW)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT OR REPLACE INTO counts VALUES ('user', 1, '2026-04-21', 9, 1, 1)"
+        )
+        reader = history.database(path)
+        try:
+            assert history.load(reader)[0] == "user"
+        finally:
+            reader.close()
+        writer.rollback()
+    finally:
+        writer.close()

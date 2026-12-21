@@ -43,15 +43,32 @@ def test_network_errors_are_redacted():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
-def test_private_database(tmp_path):
+def test_private_database(tmp_path, monkeypatch):
     db = tmp_path / "data" / "kleio.db"
     with closing(history.database(db)):
         assert db.stat().st_mode & 0o077 == 0
         assert db.parent.stat().st_mode & 0o077 == 0
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o755)
+    existing.chmod(0o755)
+    with closing(history.database(existing / "kleio.db")):
+        assert existing.stat().st_mode & 0o777 == 0o700
     link = tmp_path / "alias"
     link.symlink_to(db)
     with pytest.raises(RuntimeError):
         history.database(link)
+    dir_link = tmp_path / "dir-alias"
+    dir_link.symlink_to(existing, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        history.database(dir_link / "kleio.db")
+    monkeypatch.setenv("KLEIO_HOME", str(dir_link))
+    result = CliRunner().invoke(cli.app, ["--offline", "--no-color"])
+    assert result.exit_code == 1
+    assert "symlink" in result.output.lower()
+    dangling = tmp_path / "dangling-dir"
+    dangling.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        history.database(dangling / "kleio.db")
 
 
 @pytest.mark.parametrize("value", [" =SUM(1,2)", "\r@formula", "\t+10", "-1", "\n=1"])
