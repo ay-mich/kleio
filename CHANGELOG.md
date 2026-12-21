@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add a frozen `v0.1.0` SQLite compatibility fixture and migration regression tests covering `history.load()`, `history.report()`, `history.save()`, and offline CLI read commands.
+- Expose `kleio.__version__`, add eager `--version` / `-V` CLI flags, and accept case-insensitive `--export` values (`JSON`, `CSV`).
+- Enable SQLite WAL mode with a 15s busy timeout, reject symlinked `KLEIO_HOME` directories and enforce `0o700` directory permissions on POSIX, add a 10s timeout to the `gh auth token` probe in `--schedule`, and ignore already-unloaded LaunchAgents during `bootout`.
 - Add offline SQLite history backup and integrity-check commands with no-overwrite publication.
 
 - Keep missing traffic separate from measured zeroes after permissions return and ignore invalid retry delays.

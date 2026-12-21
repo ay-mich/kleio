@@ -735,3 +735,80 @@ def test_restored_access_does_not_backfill_denied_days(tmp_path):
 
 def test_invalid_retry_delay():
     assert github._retry_delay({"Retry-After": "1e999"}) is None
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_version_flag_exits_without_network_or_db(flag, tmp_path, monkeypatch):
+    import kleio
+
+    home = tmp_path / "uncreated"
+    monkeypatch.setenv("KLEIO_HOME", str(home))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, [flag])
+    assert result.exit_code == 0, result.output
+    assert kleio.__version__ in result.stdout
+    assert not home.exists()
+
+
+def test_version_fallback_when_package_metadata_missing(monkeypatch):
+    import importlib
+    import importlib.metadata
+
+    import kleio
+
+    def missing(_name):
+        raise importlib.metadata.PackageNotFoundError("kleio-cli")
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    reloaded = importlib.reload(kleio)
+    try:
+        assert reloaded.__version__ == "0.0.0"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(kleio)
+
+
+@pytest.mark.parametrize(
+    ("flag_value", "expected"),
+    [("JSON", "json"), ("Json", "json"), ("CSV", "csv"), ("Csv", "csv")],
+)
+def test_export_flag_case_insensitive(flag_value, expected, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+
+    upper_result = CliRunner().invoke(
+        cli.app, ["--export", flag_value, "--offline", "--no-color"]
+    )
+    lower_result = CliRunner().invoke(
+        cli.app, ["--export", expected, "--offline", "--no-color"]
+    )
+    assert upper_result.exit_code == 0, upper_result.output
+    assert upper_result.stdout == lower_result.stdout
+    if expected == "json":
+        assert json.loads(upper_result.stdout)["owner"] == "user"
+    else:
+        assert upper_result.stdout.startswith("owner,period")
+
+
+def test_database_enables_wal_and_busy_timeout(tmp_path):
+    path = tmp_path / "kleio.db"
+    writer = history.database(path)
+    try:
+        assert writer.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert writer.execute("PRAGMA busy_timeout").fetchone() == (15000,)
+        history.save(writer, "user", [sample()], NOW)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT OR REPLACE INTO counts VALUES ('user', 1, '2026-04-21', 9, 1, 1)"
+        )
+        reader = history.database(path)
+        try:
+            assert history.load(reader)[0] == "user"
+        finally:
+            reader.close()
+        writer.rollback()
+    finally:
+        writer.close()
