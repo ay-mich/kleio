@@ -143,7 +143,7 @@ def data_home():
             Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
             / "Kleio"
         )
-    return Path(os.getenv("KLEIO_HOME") or default).expanduser().resolve()
+    return Path(os.path.abspath(Path(os.getenv("KLEIO_HOME") or default).expanduser()))
 
 
 @app.command()

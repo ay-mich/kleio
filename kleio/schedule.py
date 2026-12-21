@@ -37,15 +37,21 @@ def schedule(value, home):
                 "Unset GH_TOKEN and GITHUB_TOKEN to schedule with your saved gh account."
             )
         gh = github.gh_executable()
-        if (
-            not gh
-            or subprocess.run(
-                [gh, "auth", "token", "--hostname", "github.com"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode
-        ):
+        try:
+            probe = (
+                subprocess.run(
+                    [gh, "auth", "token", "--hostname", "github.com"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                if gh
+                else None
+            )
+        except (OSError, subprocess.SubprocessError):
+            probe = None
+        if not probe or probe.returncode:
             raise RuntimeError("Scheduling requires saved gh auth login credentials.")
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
     backend = _windows if sys.platform == "win32" else _mac
@@ -135,8 +141,17 @@ def _mac(value, home, gh, interval):
                 "StandardErrorPath": str(home / "sync.log"),
             }
         )
-    if active and ctl("bootout", domain + "/" + LABEL).returncode:
-        raise RuntimeError("Could not unload the current schedule.")
+    if active:
+        unloaded = ctl("bootout", domain + "/" + LABEL)
+        if unloaded.returncode:
+            message = (getattr(unloaded, "stderr", "") or "").lower()
+            already_unloaded = (
+                "no such process" in message
+                or "could not find" in message
+                or ctl("print", domain + "/" + LABEL).returncode != 0
+            )
+            if not already_unloaded:
+                raise RuntimeError("Could not unload the current schedule.")
     if value == "off":
         AGENT.unlink(missing_ok=True)
         return OFF

@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import stat
 from datetime import UTC, date, datetime, timedelta
 
 from .backup import backup as backup
@@ -26,7 +27,18 @@ def _zero_day():
 
 
 def database(path):
+    if path.parent.is_symlink():
+        raise RuntimeError("Refusing to use a symlink as the history directory.")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        parent_info = path.parent.lstat()
+        if (
+            parent_info.st_uid != os.getuid()
+            or not stat.S_ISDIR(parent_info.st_mode)
+            or path.parent.is_symlink()
+        ):
+            raise RuntimeError("History directory must be owned by this user.")
+        path.parent.chmod(0o700)
     if path.is_symlink():
         raise RuntimeError("Refusing to use a symlink as the history database.")
     try:
@@ -34,18 +46,28 @@ def database(path):
     except FileExistsError:
         pass
     if os.name == "posix":
-        info = path.stat()
-        if info.st_uid != os.getuid() or info.st_nlink != 1 or not path.is_file():
+        info = path.lstat()
+        if (
+            info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or not stat.S_ISREG(info.st_mode)
+        ):
             raise RuntimeError("History requires a regular file owned by this user.")
         path.chmod(0o600)
     db = sqlite3.connect(path, timeout=15)
-    db.execute("PRAGMA trusted_schema=OFF")
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS latest (singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, stamp TEXT, payload TEXT);
-    CREATE TABLE IF NOT EXISTS traffic (owner TEXT, repo INTEGER, day TEXT, views INTEGER, visitors INTEGER, clones INTEGER, cloners INTEGER, PRIMARY KEY(owner,repo,day));
-    CREATE TABLE IF NOT EXISTS partial_syncs (owner TEXT, repo INTEGER, day TEXT, PRIMARY KEY(owner,repo,day));
-    CREATE TABLE IF NOT EXISTS counts (owner TEXT, repo INTEGER, day TEXT, stars INTEGER, forks INTEGER, watchers INTEGER, PRIMARY KEY(owner,repo,day));
-    """)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA busy_timeout=15000")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS latest (singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, stamp TEXT, payload TEXT);
+        CREATE TABLE IF NOT EXISTS traffic (owner TEXT, repo INTEGER, day TEXT, views INTEGER, visitors INTEGER, clones INTEGER, cloners INTEGER, PRIMARY KEY(owner,repo,day));
+        CREATE TABLE IF NOT EXISTS partial_syncs (owner TEXT, repo INTEGER, day TEXT, PRIMARY KEY(owner,repo,day));
+        CREATE TABLE IF NOT EXISTS counts (owner TEXT, repo INTEGER, day TEXT, stars INTEGER, forks INTEGER, watchers INTEGER, PRIMARY KEY(owner,repo,day));
+        """)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
