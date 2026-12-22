@@ -69,6 +69,8 @@ Replace `orbit` with one of your repository names.
 | `kleio --referrers` or `kleio --popular` | Top referring sites or pages for GitHub's 14-day window |
 | `kleio --watch` | Refresh every five minutes until Ctrl-C |
 | `kleio --offline` | Show saved local history without network requests |
+| `kleio --sort stars --top 10` | Sort by `clones`, `views`, `visitors`, `cloners`, `stars`, `forks`, `watchers` or `name`, and cap to top N |
+| `kleio --no-forks --no-archived` | Exclude forked or archived repositories |
 | `kleio --version` | Show the installed version |
 | `kleio --help` | All options |
 

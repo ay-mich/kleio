@@ -22,6 +22,31 @@ def _window_days(end_day, minimum="0001-01-01"):
     ]
 
 
+SORT_FIELDS = (
+    "clones",
+    "views",
+    "visitors",
+    "cloners",
+    "stars",
+    "forks",
+    "watchers",
+    "name",
+)
+
+
+def validate_report_options(sort="clones", top=None):
+    sort_key = sort.strip().lower() if isinstance(sort, str) else ""
+    if sort_key not in SORT_FIELDS:
+        raise RuntimeError(
+            f"Unknown sort field {sort}. Choose from: {', '.join(SORT_FIELDS)}."
+        )
+    if top is not None and (
+        isinstance(top, bool) or not isinstance(top, int) or top < 1
+    ):
+        raise RuntimeError("Top count must be at least 1.")
+    return sort_key
+
+
 def _zero_day():
     return {"views": 0, "visitors": 0, "clones": 0, "cloners": 0}
 
@@ -119,12 +144,27 @@ def load(db):
         return row[0], row[1], json.loads(row[2])
 
 
-def report(db, snapshot, days, today, repo=None):
+def report(
+    db,
+    snapshot,
+    days,
+    today,
+    repo=None,
+    sort="clones",
+    top=None,
+    no_forks=False,
+    no_archived=False,
+):
+    sort_key = validate_report_options(sort, top)
     owner, stamp, projects = snapshot
     if repo:
         projects = [p for p in projects if p["name"].lower() == repo.lower()]
         if not projects:
             raise RuntimeError(f"Unknown project {repo}. Try kleio --refresh.")
+    if no_forks:
+        projects = [p for p in projects if not p.get("fork")]
+    if no_archived:
+        projects = [p for p in projects if not p.get("archived")]
     start = (today - timedelta(days=days - 1)).isoformat() if days else "0001-01-01"
     rows = []
     for p in projects:
@@ -203,6 +243,19 @@ def report(db, snapshot, days, today, repo=None):
             )
         }
         rows.append(row)
+    if sort_key == "name":
+        ordered = sorted(rows, key=lambda r: (r["name"].lower(), r["name"]))
+    else:
+        ordered = sorted(
+            rows,
+            key=lambda r: (
+                r[sort_key] is None,
+                -(r[sort_key] or 0),
+                r["name"].lower(),
+            ),
+        )
+    if top is not None:
+        ordered = ordered[:top]
     return {
         "owner": owner,
         "synced": stamp,
@@ -214,5 +267,5 @@ def report(db, snapshot, days, today, repo=None):
             365: "365 days",
             0: "All recorded",
         }[days],
-        "projects": sorted(rows, key=lambda r: r["clones"] or 0, reverse=True),
+        "projects": ordered,
     }
