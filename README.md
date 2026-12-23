@@ -54,6 +54,8 @@ Replace `orbit` with one of your repository names.
 | `kleio` | All projects, sorted by clone count |
 | `kleio orbit` | Project trends, referring sites and popular pages |
 | `kleio orbit --month --trends` | Up to 30 days of daily activity |
+| `kleio --days 14` | Last 14 UTC calendar days |
+| `kleio --since 2026-04-01 --until 2026-04-15` | Recorded activity between two UTC dates (inclusive) |
 | `kleio --week --clones` | Clone activity across projects |
 | `kleio --visitors` | Views and unique visitors |
 | `kleio --stars` | Stars, forks and watchers |
@@ -84,7 +86,7 @@ kleio --csv > traffic.csv
 ### Reading the numbers
 
 - **Traffic is anonymous.** GitHub doesn't identify visitors or cloners. Automation can contribute to clone counts. The people and release views query GitHub live.
-- **Dates use UTC.** Choose `--today`, `--week`, `--month`, `--year` or `--all-time` for 1, 7, 30, 365 or all recorded days. GitHub can lag behind the sync time. A dash means unavailable. A dot in a sparkline means zero.
+- **Dates use UTC.** Choose `--today`, `--week`, `--month`, `--year` or `--all-time` for 1, 7, 30, 365 or all recorded days, or slice a custom window with `--days N` or `--since`/`--until` (`YYYY-MM-DD`). GitHub can lag behind the sync time. A dash means unavailable. A dot in a sparkline means zero.
 - **Unique counts depend on the window.** The default shows GitHub's 14-day unique counts. Custom multi-day reports omit them because adding daily counts would double-count repeat visitors.
 - **History grows with each sync.** Stars, forks and watchers start with your first snapshot. Traffic comparisons use the first and last equal halves of the reported series, skipping the middle day for odd lengths. Each sparkline scales independently and uses peaks when grouping days.
 

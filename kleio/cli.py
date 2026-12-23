@@ -4,7 +4,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Annotated
@@ -26,6 +26,16 @@ def _version_callback(value: bool):
         raise typer.Exit()
 
 
+def _parse_iso_date(value: str, flag: str) -> date:
+    text = value.strip()
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        raise RuntimeError(f"Invalid {flag} date {value!r}. Use YYYY-MM-DD.")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise RuntimeError(f"Invalid {flag} date {value!r}. Use YYYY-MM-DD.") from None
+
+
 def choose(options, default=None):
     chosen = [key for key, value in options.items() if value]
     if len(chosen) > 1:
@@ -43,6 +53,8 @@ def read(
     metric="downloads",
     offline=False,
     watch=False,
+    start_date=None,
+    end_date=None,
     sort="clones",
     top=None,
     no_forks=False,
@@ -53,8 +65,12 @@ def read(
         raise RuntimeError(
             "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
         )
-    if kind == "people" and days == 0:
-        raise RuntimeError("Use --people without --all-time or choose a finite period.")
+    if kind == "people" and (
+        days == 0 or (end_date is not None and start_date is None)
+    ):
+        raise RuntimeError(
+            "Use --people without --all-time, or choose a finite period or --since."
+        )
     collected = False
     snap = None if refresh else history.load(db)
     stale = snap and datetime.now(UTC) - datetime.fromisoformat(snap[1]) >= timedelta(
@@ -76,12 +92,15 @@ def read(
         snap = history.load(db)
     if not snap:
         raise RuntimeError("No saved local history. Run kleio online first.")
+    today_date = datetime.now(UTC).date()
     data = history.report(
         db,
         snap,
         days,
-        datetime.now(UTC).date(),
+        today_date,
         repo,
+        start_date=start_date,
+        end_date=end_date,
         sort=sort_key,
         top=top,
         no_forks=no_forks,
@@ -89,7 +108,6 @@ def read(
     )
     if collected or registry or kind in (None, "trends"):
         registries.initialize(db)
-        today = datetime.now(UTC).date()
         for key, provider in registries.PROVIDERS.items():
             if not collected and registry and registry != key:
                 continue
@@ -99,19 +117,29 @@ def read(
                 else nullcontext() as public
             ):
                 links, warnings = registries.sync(
-                    db, provider, public, snap, data_home(), today
+                    db, provider, public, snap, data_home(), today_date
                 )
             if kind in (None, "trends") and (not registry or registry == key):
                 result = registries.report(
-                    db, provider, links, data["projects"], metric, days, today, warnings
+                    db,
+                    provider,
+                    links,
+                    data["projects"],
+                    metric,
+                    days,
+                    today_date,
+                    warnings,
+                    start_date=start_date,
+                    end_date=end_date,
                 )
                 if registry or result["packages"] or warnings:
                     data.setdefault("registries", {})[key] = result
         if registry:
             data["registry"] = registry
-            data["period"] = {0: "All recorded", 1: "Today"}.get(
-                days, f"{days or 30} days"
-            )
+            if start_date is None and end_date is None:
+                data["period"] = {0: "All recorded", 1: "Today"}.get(
+                    days, f"{days or 30} days"
+                )
             return data
     raw = {p["name"]: p for p in snap[2]}
     if len(data["projects"]) == 1 and not kind:
@@ -128,25 +156,37 @@ def read(
             "referrers": ["referrer", "count", "uniques"],
         }[kind]
         since = None
-        if kind == "people" and days:
-            since = (datetime.now(UTC).date() - timedelta(days=days - 1)).isoformat()
+        if kind == "people" and (days or start_date is not None):
+            since = (
+                start_date.isoformat()
+                if start_date is not None
+                else (today_date - timedelta(days=days - 1)).isoformat()
+            )
             data["columns"].append("date")
-            data["scope"] = "Current stars and forks since " + since
+            if end_date is not None:
+                data["scope"] = (
+                    f"Current stars and forks from {since} to {end_date.isoformat()}"
+                )
+            else:
+                data["scope"] = "Current stars and forks since " + since
         if live:
+            until_iso = end_date.isoformat() if end_date is not None else None
             with github.connect() as client, ThreadPoolExecutor(4) as pool:
 
                 def fetch(r):
-                    return [
-                        {"name": r["name"], **item}
-                        for item in github.details(
-                            client, data["owner"], r["name"], kind, since
-                        )
-                    ]
+                    items = github.details(
+                        client, data["owner"], r["name"], kind, since
+                    )
+                    if kind == "people" and until_iso is not None:
+                        items = [
+                            item for item in items if item.get("date", "") <= until_iso
+                        ]
+                    return [{"name": r["name"], **item} for item in items]
 
                 for items in pool.map(fetch, data["projects"]):
                     data["detail"].extend(items)
             data["synced"] = datetime.now(UTC).isoformat()
-            if not days:
+            if not days and start_date is None:
                 data["period"] = "Current"
         else:
             for r in data["projects"]:
@@ -177,6 +217,26 @@ def main(
     month: bool = typer.Option(False, "--month", help="Last 30 calendar days"),
     year: bool = typer.Option(False, "--year", help="Last 365 calendar days"),
     all_time: bool = typer.Option(False, "--all-time", help="All recorded days"),
+    custom_days: Annotated[
+        int | None,
+        typer.Option("--days", help="Last N calendar days (at least 1)."),
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            metavar="YYYY-MM-DD",
+            help="Start UTC date (inclusive, YYYY-MM-DD).",
+        ),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option(
+            "--until",
+            metavar="YYYY-MM-DD",
+            help="End UTC date (inclusive, YYYY-MM-DD).",
+        ),
+    ] = None,
     pypi: bool = typer.Option(
         False, "--pypi", "--downloads", help="PyPI downloads, excluding known mirrors."
     ),
@@ -266,6 +326,9 @@ def main(
                     month,
                     year,
                     all_time,
+                    custom_days is not None,
+                    since is not None,
+                    until is not None,
                     pypi,
                     npm,
                     python_versions,
@@ -300,7 +363,27 @@ def main(
                     history.integrity_check(db)
                     typer.echo("SQLite integrity check passed.")
             return
-        days = choose({1: today, 7: week, 30: month, 365: year, 0: all_time})
+        preset_days = choose({1: today, 7: week, 30: month, 365: year, 0: all_time})
+        if custom_days is not None and custom_days < 1:
+            raise RuntimeError("Use --days with a positive integer (at least 1).")
+        since_date = _parse_iso_date(since, "--since") if since is not None else None
+        until_date = _parse_iso_date(until, "--until") if until is not None else None
+        if (
+            since_date is not None
+            and until_date is not None
+            and since_date > until_date
+        ):
+            raise RuntimeError(
+                f"Invalid date range: --since ({since_date.isoformat()}) must not be after --until ({until_date.isoformat()})."
+            )
+        has_custom_range = since_date is not None or until_date is not None
+        if (
+            preset_days is not None and (custom_days is not None or has_custom_range)
+        ) or (custom_days is not None and has_custom_range):
+            raise RuntimeError(
+                "Choose one period: use a preset flag, --days, or --since/--until."
+            )
+        days = custom_days if custom_days is not None else preset_days
         kind = choose(
             {
                 "trends": trends,
@@ -333,6 +416,7 @@ def main(
                     repo,
                     kind,
                     days is not None,
+                    has_custom_range,
                     watch,
                     refresh,
                     offline,
@@ -356,6 +440,7 @@ def main(
                 repo,
                 kind,
                 days is not None,
+                has_custom_range,
                 watch,
                 fmt,
                 offline,
@@ -369,7 +454,11 @@ def main(
         sort_by = history.validate_report_options(
             "clones" if sort is None else sort, top
         )
-        if days is not None and kind in ("releases", "popular", "referrers"):
+        if (days is not None or has_custom_range) and kind in (
+            "releases",
+            "popular",
+            "referrers",
+        ):
             raise RuntimeError(
                 "GitHub does not provide selectable traffic periods for this view. Omit the period."
             )
@@ -388,6 +477,8 @@ def main(
                         metric,
                         offline=offline,
                         watch=watch,
+                        start_date=since_date,
+                        end_date=until_date,
                         sort=sort_by,
                         top=top,
                         no_forks=no_forks,

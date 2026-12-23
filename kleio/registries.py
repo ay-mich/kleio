@@ -218,7 +218,18 @@ def sync(db, provider, client, snapshot, home, today):
     return links, warnings
 
 
-def report(db, provider, links, projects, metric, days, today, warnings):
+def report(
+    db,
+    provider,
+    links,
+    projects,
+    metric,
+    days,
+    today,
+    warnings,
+    start_date=None,
+    end_date=None,
+):
     """Use one shared reporting cutoff, even if some packages lag behind."""
     mapped = {}
     for project in projects:
@@ -251,9 +262,18 @@ def report(db, provider, links, projects, metric, days, today, warnings):
                 "latest": last,
             }
         )
-    end = date.fromisoformat(latest) if latest and days != 1 else today
-    span = 30 if days is None else days
-    start = (end - timedelta(days=span - 1)).isoformat() if span else "0001-01-01"
+    if start_date is not None or end_date is not None:
+        end = end_date or today
+        if start_date is not None:
+            start = start_date.isoformat()
+            span = max(0, (end - start_date).days + 1)
+        else:
+            start = "0001-01-01"
+            span = 0
+    else:
+        end = date.fromisoformat(latest) if latest and days != 1 else today
+        span = 30 if days is None else days
+        start = (end - timedelta(days=span - 1)).isoformat() if span else "0001-01-01"
     for item in packages:
         daily = {}
         totals = Counter()
