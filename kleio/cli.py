@@ -43,7 +43,12 @@ def read(
     metric="downloads",
     offline=False,
     watch=False,
+    sort="clones",
+    top=None,
+    no_forks=False,
+    no_archived=False,
 ):
+    sort_key = history.validate_report_options(sort, top)
     if offline and (refresh or kind in ("people", "releases")):
         raise RuntimeError(
             "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
@@ -71,7 +76,17 @@ def read(
         snap = history.load(db)
     if not snap:
         raise RuntimeError("No saved local history. Run kleio online first.")
-    data = history.report(db, snap, days, datetime.now(UTC).date(), repo)
+    data = history.report(
+        db,
+        snap,
+        days,
+        datetime.now(UTC).date(),
+        repo,
+        sort=sort_key,
+        top=top,
+        no_forks=no_forks,
+        no_archived=no_archived,
+    )
     if collected or registry or kind in (None, "trends"):
         registries.initialize(db)
         today = datetime.now(UTC).date()
@@ -199,6 +214,24 @@ def main(
     csv: bool = typer.Option(False, "--csv"),
     output: str = typer.Option(None, "--export", metavar="json|csv"),
     no_color: bool = typer.Option(False, "--no-color"),
+    sort: Annotated[
+        str | None,
+        typer.Option(
+            "--sort",
+            metavar="clones|views|visitors|cloners|stars|forks|watchers|name",
+            help="Sort projects by metric or name.",
+        ),
+    ] = None,
+    top: Annotated[
+        int | None,
+        typer.Option("--top", min=1, help="Show only the top N projects."),
+    ] = None,
+    no_forks: bool = typer.Option(
+        False, "--no-forks", help="Exclude forked repositories."
+    ),
+    no_archived: bool = typer.Option(
+        False, "--no-archived", help="Exclude archived repositories."
+    ),
     backup_path: Annotated[
         Path | None,
         typer.Option(
@@ -252,6 +285,10 @@ def main(
                     json,
                     csv,
                     output is not None,
+                    sort is not None,
+                    top is not None,
+                    no_forks,
+                    no_archived,
                 ]
             ):
                 raise RuntimeError("Use --backup or --integrity-check on its own.")
@@ -291,7 +328,22 @@ def main(
         ):
             raise RuntimeError("Use one of --json or --csv without --watch.")
         if schedule is not None:
-            if any([repo, kind, days is not None, watch, refresh, offline, sync, fmt]):
+            if any(
+                [
+                    repo,
+                    kind,
+                    days is not None,
+                    watch,
+                    refresh,
+                    offline,
+                    sync,
+                    fmt,
+                    sort is not None,
+                    top is not None,
+                    no_forks,
+                    no_archived,
+                ]
+            ):
                 raise RuntimeError("Use --schedule on its own.")
             console.print(configure(schedule, home), markup=False)
             return
@@ -299,8 +351,24 @@ def main(
             raise RuntimeError(
                 "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
             )
-        if sync and any([repo, kind, days is not None, watch, fmt, offline]):
+        if sync and any(
+            [
+                repo,
+                kind,
+                days is not None,
+                watch,
+                fmt,
+                offline,
+                sort is not None,
+                top is not None,
+                no_forks,
+                no_archived,
+            ]
+        ):
             raise RuntimeError("Use --sync on its own.")
+        sort_by = history.validate_report_options(
+            "clones" if sort is None else sort, top
+        )
         if days is not None and kind in ("releases", "popular", "referrers"):
             raise RuntimeError(
                 "GitHub does not provide selectable traffic periods for this view. Omit the period."
@@ -320,6 +388,10 @@ def main(
                         metric,
                         offline=offline,
                         watch=watch,
+                        sort=sort_by,
+                        top=top,
+                        no_forks=no_forks,
+                        no_archived=no_archived,
                     )
                     last_data = data
                 except (httpx.HTTPError, RuntimeError, ValueError):
