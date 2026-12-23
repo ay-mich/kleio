@@ -1,6 +1,6 @@
 import io
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -812,3 +812,306 @@ def test_database_enables_wal_and_busy_timeout(tmp_path):
         writer.rollback()
     finally:
         writer.close()
+
+
+def test_history_report_custom_days_and_date_ranges(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        early = datetime(2026, 3, 10, tzinfo=UTC)
+        p_early = _project(
+            1,
+            "alpha",
+            [("2026-03-01", 5), ("2026-03-10", 7)],
+            [("2026-03-01", 1), ("2026-03-10", 2)],
+        )
+        p_early["stars"] = 10
+        history.save(conn, "user", [p_early], early)
+
+        late = datetime(2026, 4, 20, tzinfo=UTC)
+        p_late = _project(
+            1,
+            "alpha",
+            [("2026-04-08", 4), ("2026-04-12", 6), ("2026-04-19", 3)],
+            [("2026-04-08", 1), ("2026-04-12", 3), ("2026-04-19", 2)],
+        )
+        p_late["stars"] = 25
+        history.save(conn, "user", [p_late], late)
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO counts VALUES('user', 1, '2026-04-12', 18, 1, 1)"
+            )
+        snap = history.load(conn)
+
+        rep_14 = history.report(conn, snap, 14, late.date())
+        assert rep_14["period"] == "14 days"
+        alpha_14 = rep_14["projects"][0]
+        assert alpha_14["views"] == 13
+        assert alpha_14["clones"] == 6
+        assert alpha_14["views_days"] == 14
+        assert alpha_14["visitors"] is None
+        assert min(alpha_14["daily"]) == "2026-04-07"
+        assert max(alpha_14["daily"]) == "2026-04-20"
+        assert list(alpha_14["history"]) == ["2026-04-12", "2026-04-20"]
+
+        rep_slice = history.report(
+            conn,
+            snap,
+            None,
+            late.date(),
+            start_date=date(2026, 4, 8),
+            end_date=date(2026, 4, 15),
+        )
+        assert rep_slice["period"] == "2026-04-08 to 2026-04-15"
+        alpha_slice = rep_slice["projects"][0]
+        assert alpha_slice["views"] == 10
+        assert alpha_slice["clones"] == 4
+        assert alpha_slice["views_days"] == 8
+        assert alpha_slice["visitors"] is None
+        assert alpha_slice["cloners"] is None
+        assert list(alpha_slice["daily"]) == [f"2026-04-{d:02d}" for d in range(8, 16)]
+        assert list(alpha_slice["history"]) == ["2026-04-12"]
+
+        rep_single = history.report(
+            conn,
+            snap,
+            None,
+            late.date(),
+            start_date=date(2026, 4, 12),
+            end_date=date(2026, 4, 12),
+        )
+        assert rep_single["period"] == "2026-04-12"
+        alpha_single = rep_single["projects"][0]
+        assert alpha_single["views"] == 6
+        assert alpha_single["visitors"] == 6
+        assert alpha_single["clones"] == 3
+        assert alpha_single["cloners"] == 3
+
+        rep_since = history.report(
+            conn, snap, None, late.date(), start_date=date(2026, 4, 19)
+        )
+        assert rep_since["period"] == "Since 2026-04-19"
+        assert list(rep_since["projects"][0]["daily"]) == ["2026-04-19", "2026-04-20"]
+        assert rep_since["projects"][0]["views"] == 3
+        assert list(rep_since["projects"][0]["history"]) == ["2026-04-20"]
+
+        rep_until = history.report(
+            conn, snap, None, late.date(), end_date=date(2026, 3, 10)
+        )
+        assert rep_until["period"] == "Until 2026-03-10"
+        assert rep_until["projects"][0]["views"] == 12
+        assert rep_until["projects"][0]["clones"] == 3
+        assert list(rep_until["projects"][0]["history"]) == ["2026-03-10"]
+
+        with pytest.raises(ValueError):
+            history.report(
+                conn,
+                snap,
+                None,
+                late.date(),
+                start_date=date(2026, 4, 15),
+                end_date=date(2026, 4, 8),
+            )
+        with pytest.raises(ValueError):
+            history.report(conn, snap, 7, late.date(), start_date=date(2026, 4, 1))
+        with pytest.raises(ValueError):
+            history.report(conn, snap, -1, late.date())
+    finally:
+        conn.close()
+
+
+def test_legacy_sparse_db_custom_date_range_zero_fills_bounded(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        proj = _project(1, "legacy", [("2026-04-18", 5)], [])
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO latest VALUES(1,?,?,?)",
+                ("user", NOW.isoformat(), json.dumps([proj])),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO counts VALUES(?,?,?,?,?,?)",
+                ("user", 1, NOW.date().isoformat(), 3, 1, 1),
+            )
+            conn.execute(
+                "INSERT INTO traffic(owner,repo,day,views,visitors,clones,cloners) VALUES(?,?,?,?,?,?,?)",
+                ("user", 1, "2026-04-18", 5, 4, None, None),
+            )
+        snap = history.load(conn)
+        rep = history.report(
+            conn,
+            snap,
+            None,
+            NOW.date(),
+            start_date=date(2026, 4, 1),
+            end_date=date(2026, 4, 15),
+        )
+        p = rep["projects"][0]
+        assert p["views"] == 0
+        assert p["clones"] == 0
+        assert p["views_days"] == 9
+        assert min(p["daily"]) == "2026-04-07"
+        assert max(p["daily"]) == "2026-04-15"
+    finally:
+        conn.close()
+
+
+def test_cli_custom_date_windows_and_registries(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("KLEIO_HOME", str(home))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    monkeypatch.setattr(
+        cli.registries,
+        "public_client",
+        lambda: pytest.fail("unexpected registry client"),
+    )
+    conn = history.database(home / "kleio.db")
+    try:
+        proj = _project(
+            1,
+            "sample",
+            [("2026-04-08", 5), ("2026-04-12", 7), ("2026-04-19", 9)],
+            [("2026-04-08", 2), ("2026-04-12", 3), ("2026-04-19", 4)],
+        )
+        history.save(conn, "user", [proj], NOW)
+        cli.registries.initialize(conn)
+        with conn:
+            conn.execute(
+                "INSERT INTO registry_links VALUES('pypi', 'user', 1, 'sample', '[\"sample-pkg\"]', '2026-04-20', 'ok')"
+            )
+            conn.execute(
+                "INSERT INTO registry_checks VALUES('pypi', 'sample-pkg', 'downloads', '2026-04-20', 'ok')"
+            )
+            conn.executemany(
+                "INSERT INTO registry_counts VALUES('pypi', 'sample-pkg', 'downloads', ?, '', ?)",
+                [("2026-04-08", 10), ("2026-04-12", 25), ("2026-04-19", 50)],
+            )
+    finally:
+        conn.close()
+
+    runner = CliRunner()
+
+    res_days = runner.invoke(
+        cli.app, ["--days", "14", "--offline", "--json", "--no-color"]
+    )
+    assert res_days.exit_code == 0, res_days.output
+    payload_days = json.loads(res_days.stdout)
+    assert payload_days["period"] == "14 days"
+
+    res_range = runner.invoke(
+        cli.app,
+        [
+            "--since",
+            "2026-04-08",
+            "--until",
+            "2026-04-15",
+            "--offline",
+            "--json",
+            "--no-color",
+        ],
+    )
+    assert res_range.exit_code == 0, res_range.output
+    payload_range = json.loads(res_range.stdout)
+    assert payload_range["period"] == "2026-04-08 to 2026-04-15"
+    assert payload_range["projects"][0]["views"] == 12
+    assert payload_range["projects"][0]["clones"] == 5
+
+    res_pypi = runner.invoke(
+        cli.app,
+        [
+            "--pypi",
+            "--since",
+            "2026-04-08",
+            "--until",
+            "2026-04-15",
+            "--offline",
+            "--json",
+            "--no-color",
+        ],
+    )
+    assert res_pypi.exit_code == 0, res_pypi.output
+    payload_pypi = json.loads(res_pypi.stdout)
+    assert payload_pypi["period"] == "2026-04-08 to 2026-04-15"
+    assert payload_pypi["packages"][0]["downloads"] == 35
+
+    res_since = runner.invoke(
+        cli.app, ["--since", "2026-04-10", "--offline", "--no-color"]
+    )
+    assert res_since.exit_code == 0, res_since.output
+    assert "Since 2026-04-10 UTC" in res_since.stdout
+
+    res_until = runner.invoke(
+        cli.app, ["--until", "2026-04-15", "--offline", "--no-color"]
+    )
+    assert res_until.exit_code == 0, res_until.output
+    assert "Until 2026-04-15 UTC" in res_until.stdout
+
+
+def test_cli_people_custom_since_until(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen_since = []
+
+    def fake_details(client, owner, name, kind, since):
+        seen_since.append(since)
+        return [
+            {"account": "inside", "activity": "star", "date": "2026-04-12"},
+            {"account": "later", "activity": "fork", "date": "2026-04-18"},
+        ]
+
+    monkeypatch.setattr(github, "connect", lambda: FakeClient())
+    monkeypatch.setattr(github, "details", fake_details)
+
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "--people",
+            "--since",
+            "2026-04-10",
+            "--until",
+            "2026-04-15",
+            "--no-color",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen_since == ["2026-04-10"]
+    assert "inside" in result.stdout
+    assert "later" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--days", "0"], "positive integer"),
+        (["--days", "-2"], "positive integer"),
+        (["--since", "not-a-date"], "YYYY-MM-DD"),
+        (["--since", "2026-02-30"], "YYYY-MM-DD"),
+        (["--until", "20260415"], "YYYY-MM-DD"),
+        (["--since", "2026-04-20", "--until", "2026-04-10"], "must not be after"),
+        (["--week", "--days", "14"], "Choose one period"),
+        (["--month", "--since", "2026-04-01"], "Choose one period"),
+        (["--today", "--until", "2026-04-15"], "Choose one period"),
+        (["--days", "7", "--since", "2026-04-01"], "Choose one period"),
+        (["--people", "--until", "2026-04-15"], "--since"),
+        (["--popular", "--since", "2026-04-01"], "Omit the period"),
+        (["--backup", "snap.db", "--days", "7"], "on its own"),
+    ],
+)
+def test_cli_custom_date_validation_errors(args, expected, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    history.save(db, "user", [sample()], datetime.now(UTC))
+    monkeypatch.setattr(
+        github, "connect", lambda: pytest.fail("unexpected github call")
+    )
+    result = CliRunner().invoke(cli.app, args + ["--no-color"])
+    assert result.exit_code != 0
+    assert expected in result.output

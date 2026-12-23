@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support custom UTC date windows via `--days N`, `--since YYYY-MM-DD`, and `--until YYYY-MM-DD` across recorded traffic, star/fork history, package registries, and `--people`.
 - Add a frozen `v0.1.0` SQLite compatibility fixture and migration regression tests covering `history.load()`, `history.report()`, `history.save()`, and offline CLI read commands.
 - Expose `kleio.__version__`, add eager `--version` / `-V` CLI flags, and accept case-insensitive `--export` values (`JSON`, `CSV`).
 - Enable SQLite WAL mode with a 15s busy timeout, reject symlinked `KLEIO_HOME` directories and enforce `0o700` directory permissions on POSIX, add a 10s timeout to the `gh auth token` probe in `--schedule`, and ignore already-unloaded LaunchAgents during `bootout`.

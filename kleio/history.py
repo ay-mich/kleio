@@ -14,11 +14,19 @@ def _utc_date(value):
     return (dt.astimezone(UTC) if dt.tzinfo else dt).date()
 
 
-def _window_days(end_day, minimum="0001-01-01"):
+def _to_date(value):
+    if value is None or (isinstance(value, date) and not isinstance(value, datetime)):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    return date.fromisoformat(value)
+
+
+def _window_days(end_day, minimum="0001-01-01", maximum="9999-12-31"):
     return [
         day
         for i in range(13, -1, -1)
-        if (day := (end_day - timedelta(days=i)).isoformat()) >= minimum
+        if minimum <= (day := (end_day - timedelta(days=i)).isoformat()) <= maximum
     ]
 
 
@@ -119,19 +127,46 @@ def load(db):
         return row[0], row[1], json.loads(row[2])
 
 
-def report(db, snapshot, days, today, repo=None):
+def report(db, snapshot, days, today, repo=None, start_date=None, end_date=None):
     owner, stamp, projects = snapshot
+    start_date = _to_date(start_date)
+    end_date = _to_date(end_date)
+    has_range = start_date is not None or end_date is not None
+    if has_range and days is not None:
+        raise ValueError("Cannot combine days with start_date or end_date.")
+    if days is not None and days < 0:
+        raise ValueError("days must be non-negative.")
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise ValueError("start_date must not be after end_date.")
     if repo:
         projects = [p for p in projects if p["name"].lower() == repo.lower()]
         if not projects:
             raise RuntimeError(f"Unknown project {repo}. Try kleio --refresh.")
-    start = (today - timedelta(days=days - 1)).isoformat() if days else "0001-01-01"
+    if has_range:
+        start = start_date.isoformat() if start_date is not None else "0001-01-01"
+        end = (end_date if end_date is not None else today).isoformat()
+    elif days is None or days == 0:
+        start = "0001-01-01"
+        end = "9999-12-31"
+    else:
+        start = (today - timedelta(days=days - 1)).isoformat()
+        end = today.isoformat()
+    sync_end = (
+        min(date.max - timedelta(days=13), date.fromisoformat(end)) + timedelta(days=13)
+    ).isoformat()
+    single_day = (
+        today.isoformat()
+        if days == 1
+        else start
+        if has_range and start_date is not None and start == end
+        else None
+    )
+    use_github_window = days is None and not has_range
     rows = []
     for p in projects:
-        key = (owner, p["id"], start)
         has_views = p.get("views") is not None
         has_clones = p.get("clones") is not None
-        if days is None:
+        if use_github_window:
             # Use GitHub's own window, even when the last reported date lags today.
             daily = (
                 {day: _zero_day() for day in _window_days(_utc_date(stamp))}
@@ -157,62 +192,72 @@ def report(db, snapshot, days, today, repo=None):
                     "cloners": k,
                 }
                 for day, v, u, c, k in db.execute(
-                    "SELECT day,views,visitors,clones,cloners FROM traffic WHERE owner=? AND repo=? AND day>=? ORDER BY day",
-                    key,
+                    "SELECT day,views,visitors,clones,cloners FROM traffic WHERE owner=? AND repo=? AND day>=? AND day<=? ORDER BY day",
+                    (owner, p["id"], start, end),
                 )
             }
             # Legacy snapshots omitted zero traffic. Only a complete sync
             # implies zeros for both metrics. Partial syncs store explicit
             # zeros for each accessible metric in traffic.
             for (sync_str,) in db.execute(
-                """SELECT day FROM counts WHERE owner=? AND repo=? AND day>=?
-                   EXCEPT SELECT day FROM partial_syncs WHERE owner=? AND repo=? AND day>=?""",
-                (*key, *key),
+                """SELECT day FROM counts WHERE owner=? AND repo=? AND day>=? AND day<=?
+                   EXCEPT SELECT day FROM partial_syncs WHERE owner=? AND repo=? AND day>=? AND day<=?""",
+                (owner, p["id"], start, sync_end, owner, p["id"], start, sync_end),
             ):
-                for day in _window_days(date.fromisoformat(sync_str), start):
+                for day in _window_days(date.fromisoformat(sync_str), start, end):
                     entry = daily.setdefault(day, _zero_day())
                     for field, value in entry.items():
                         if value is None:
                             entry[field] = 0
         row = {k: p[k] for k in ("name", "stars", "forks", "watchers")}
         for m, u in [("views", "visitors"), ("clones", "cloners")]:
-            if days is None and p.get(m) is None:
+            if use_github_window and p.get(m) is None:
                 row[m] = None
                 row[u] = None
                 row[m + "_days"] = 0
                 continue
             vals = [d[m] for d in daily.values() if d.get(m) is not None]
-            row[m] = p[m]["count"] if days is None else sum(vals) if vals else None
+            row[m] = p[m]["count"] if use_github_window else sum(vals) if vals else None
             row[u] = (
                 p[m]["uniques"]
-                if days is None
-                else daily.get(today.isoformat(), {}).get(u)
-                if days == 1
+                if use_github_window
+                else daily.get(single_day, {}).get(u)
+                if single_day
                 else None
             )
             row[m + "_days"] = len(vals)
         row["daily"] = dict(sorted(daily.items()))
         counts_start = (
-            start if days is not None else min(daily, default=today.isoformat())
+            min(daily, default=today.isoformat()) if use_github_window else start
         )
+        counts_end = max(daily, default=today.isoformat()) if use_github_window else end
         row["history"] = {
             day: {"stars": s, "forks": f, "watchers": w}
             for day, s, f, w in db.execute(
-                "SELECT day,stars,forks,watchers FROM counts WHERE owner=? AND repo=? AND day>=? ORDER BY day",
-                (*key[:2], counts_start),
+                "SELECT day,stars,forks,watchers FROM counts WHERE owner=? AND repo=? AND day>=? AND day<=? ORDER BY day",
+                (owner, p["id"], counts_start, counts_end),
             )
         }
         rows.append(row)
+    if start_date is not None and end_date is not None:
+        period = (
+            start_date.isoformat()
+            if start_date == end_date
+            else f"{start_date.isoformat()} to {end_date.isoformat()}"
+        )
+    elif start_date is not None:
+        period = f"Since {start_date.isoformat()}"
+    elif end_date is not None:
+        period = f"Until {end_date.isoformat()}"
+    else:
+        period = {
+            None: "GitHub · 14 days",
+            0: "All recorded",
+            1: "Today",
+        }.get(days, f"{days} days")
     return {
         "owner": owner,
         "synced": stamp,
-        "period": {
-            None: "GitHub · 14 days",
-            1: "Today",
-            7: "7 days",
-            30: "30 days",
-            365: "365 days",
-            0: "All recorded",
-        }[days],
+        "period": period,
         "projects": sorted(rows, key=lambda r: r["clones"] or 0, reverse=True),
     }
