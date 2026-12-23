@@ -178,6 +178,8 @@ def collect(client):
             "name": repo["name"],
             "stars": repo["stargazers_count"],
             "forks": repo["forks_count"],
+            "fork": bool(repo.get("fork", False)),
+            "archived": bool(repo.get("archived", False)),
         }
         denied = False
         for key in ("views", "clones", "popular/paths", "popular/referrers"):

@@ -55,7 +55,12 @@ def read(
     watch=False,
     start_date=None,
     end_date=None,
+    sort="clones",
+    top=None,
+    no_forks=False,
+    no_archived=False,
 ):
+    sort_key = history.validate_report_options(sort, top)
     if offline and (refresh or kind in ("people", "releases")):
         raise RuntimeError(
             "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
@@ -96,6 +101,10 @@ def read(
         repo,
         start_date=start_date,
         end_date=end_date,
+        sort=sort_key,
+        top=top,
+        no_forks=no_forks,
+        no_archived=no_archived,
     )
     if collected or registry or kind in (None, "trends"):
         registries.initialize(db)
@@ -265,6 +274,24 @@ def main(
     csv: bool = typer.Option(False, "--csv"),
     output: str = typer.Option(None, "--export", metavar="json|csv"),
     no_color: bool = typer.Option(False, "--no-color"),
+    sort: Annotated[
+        str | None,
+        typer.Option(
+            "--sort",
+            metavar="clones|views|visitors|cloners|stars|forks|watchers|name",
+            help="Sort projects by metric or name.",
+        ),
+    ] = None,
+    top: Annotated[
+        int | None,
+        typer.Option("--top", min=1, help="Show only the top N projects."),
+    ] = None,
+    no_forks: bool = typer.Option(
+        False, "--no-forks", help="Exclude forked repositories."
+    ),
+    no_archived: bool = typer.Option(
+        False, "--no-archived", help="Exclude archived repositories."
+    ),
     backup_path: Annotated[
         Path | None,
         typer.Option(
@@ -321,6 +348,10 @@ def main(
                     json,
                     csv,
                     output is not None,
+                    sort is not None,
+                    top is not None,
+                    no_forks,
+                    no_archived,
                 ]
             ):
                 raise RuntimeError("Use --backup or --integrity-check on its own.")
@@ -391,6 +422,10 @@ def main(
                     offline,
                     sync,
                     fmt,
+                    sort is not None,
+                    top is not None,
+                    no_forks,
+                    no_archived,
                 ]
             ):
                 raise RuntimeError("Use --schedule on its own.")
@@ -401,9 +436,24 @@ def main(
                 "Cannot combine --offline with --refresh, --sync, --watch, --people or --releases."
             )
         if sync and any(
-            [repo, kind, days is not None, has_custom_range, watch, fmt, offline]
+            [
+                repo,
+                kind,
+                days is not None,
+                has_custom_range,
+                watch,
+                fmt,
+                offline,
+                sort is not None,
+                top is not None,
+                no_forks,
+                no_archived,
+            ]
         ):
             raise RuntimeError("Use --sync on its own.")
+        sort_by = history.validate_report_options(
+            "clones" if sort is None else sort, top
+        )
         if (days is not None or has_custom_range) and kind in (
             "releases",
             "popular",
@@ -429,6 +479,10 @@ def main(
                         watch=watch,
                         start_date=since_date,
                         end_date=until_date,
+                        sort=sort_by,
+                        top=top,
+                        no_forks=no_forks,
+                        no_archived=no_archived,
                     )
                     last_data = data
                 except (httpx.HTTPError, RuntimeError, ValueError):

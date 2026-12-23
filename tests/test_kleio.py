@@ -1115,3 +1115,361 @@ def test_cli_custom_date_validation_errors(args, expected, db, tmp_path, monkeyp
     result = CliRunner().invoke(cli.app, args + ["--no-color"])
     assert result.exit_code != 0
     assert expected in result.output
+
+
+def test_collect_records_fork_and_archived_flags():
+    def handle(req):
+        path = req.url.path
+        if path == "/user":
+            return httpx.Response(200, json={"login": "user"})
+        if path == "/user/repos":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 1,
+                        "name": "active",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/active",
+                        "forks_count": 2,
+                        "stargazers_count": 5,
+                        "fork": False,
+                        "archived": False,
+                    },
+                    {
+                        "id": 2,
+                        "name": "forked",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/forked",
+                        "forks_count": 0,
+                        "stargazers_count": 1,
+                        "fork": True,
+                        "archived": False,
+                    },
+                    {
+                        "id": 3,
+                        "name": "old",
+                        "private": False,
+                        "owner": {"login": "user"},
+                        "full_name": "user/old",
+                        "forks_count": 0,
+                        "stargazers_count": 3,
+                        "fork": False,
+                        "archived": True,
+                    },
+                ],
+            )
+        if path.endswith("/traffic/views") or path.endswith("/traffic/clones"):
+            return httpx.Response(
+                200, json={"count": 0, "uniques": 0, path.split("/")[-1]: []}
+            )
+        if "/traffic/popular/" in path:
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"subscribers_count": 1})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle), base_url="https://example.org"
+    ) as client:
+        _, projects = github.collect(client)
+
+    by_name = {p["name"]: p for p in projects}
+    assert by_name["active"]["fork"] is False
+    assert by_name["active"]["archived"] is False
+    assert by_name["forked"]["fork"] is True
+    assert by_name["forked"]["archived"] is False
+    assert by_name["old"]["fork"] is False
+    assert by_name["old"]["archived"] is True
+
+
+def _repo_payload(
+    repo_id,
+    name,
+    *,
+    views=0,
+    visitors=0,
+    clones=0,
+    cloners=0,
+    stars=0,
+    forks=0,
+    watchers=0,
+    fork=None,
+    archived=None,
+):
+    day = NOW.date().isoformat()
+    payload = {
+        "id": repo_id,
+        "name": name,
+        "views": (
+            None
+            if views is None
+            else {
+                "count": views,
+                "uniques": visitors,
+                "views": [
+                    {
+                        "timestamp": f"{day}T00:00:00Z",
+                        "count": views,
+                        "uniques": visitors,
+                    }
+                ],
+            }
+        ),
+        "clones": (
+            None
+            if clones is None
+            else {
+                "count": clones,
+                "uniques": cloners,
+                "clones": [
+                    {
+                        "timestamp": f"{day}T00:00:00Z",
+                        "count": clones,
+                        "uniques": cloners,
+                    }
+                ],
+            }
+        ),
+        "stars": stars,
+        "forks": forks,
+        "watchers": watchers,
+        "paths": [],
+        "referrers": [],
+    }
+    if fork is not None:
+        payload["fork"] = fork
+    if archived is not None:
+        payload["archived"] = archived
+    return payload
+
+
+def test_report_sort_top_and_filters(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        projects = [
+            _repo_payload(
+                1,
+                "zeta",
+                views=20,
+                visitors=8,
+                clones=50,
+                cloners=12,
+                stars=10,
+                forks=4,
+                watchers=2,
+                fork=False,
+                archived=False,
+            ),
+            _repo_payload(
+                2,
+                "alpha",
+                views=100,
+                visitors=40,
+                clones=10,
+                cloners=3,
+                stars=30,
+                forks=1,
+                watchers=9,
+                fork=True,
+                archived=False,
+            ),
+            _repo_payload(
+                3,
+                "middle",
+                views=None,
+                visitors=None,
+                clones=30,
+                cloners=20,
+                stars=20,
+                forks=8,
+                watchers=5,
+                fork=False,
+                archived=True,
+            ),
+            # Legacy-shaped entry missing fork/archived keys should default cleanly to False.
+            _repo_payload(
+                4,
+                "beta",
+                views=0,
+                visitors=0,
+                clones=5,
+                cloners=1,
+                stars=5,
+                forks=2,
+                watchers=1,
+            ),
+        ]
+        history.save(conn, "user", projects, NOW)
+        snap = history.load(conn)
+
+        assert [
+            p["name"] for p in history.report(conn, snap, None, NOW.date())["projects"]
+        ] == ["zeta", "middle", "alpha", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="views")[
+                "projects"
+            ]
+        ] == ["alpha", "zeta", "beta", "middle"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="visitors")[
+                "projects"
+            ]
+        ] == ["alpha", "zeta", "beta", "middle"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="cloners")[
+                "projects"
+            ]
+        ] == ["middle", "zeta", "alpha", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="stars")[
+                "projects"
+            ]
+        ] == ["alpha", "middle", "zeta", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="forks")[
+                "projects"
+            ]
+        ] == ["middle", "zeta", "beta", "alpha"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="watchers")[
+                "projects"
+            ]
+        ] == ["alpha", "middle", "zeta", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="name")[
+                "projects"
+            ]
+        ] == ["alpha", "beta", "middle", "zeta"]
+
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), sort="stars", top=2)[
+                "projects"
+            ]
+        ] == ["alpha", "middle"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), no_forks=True)[
+                "projects"
+            ]
+        ] == ["zeta", "middle", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(conn, snap, None, NOW.date(), no_archived=True)[
+                "projects"
+            ]
+        ] == ["zeta", "alpha", "beta"]
+        assert [
+            p["name"]
+            for p in history.report(
+                conn,
+                snap,
+                None,
+                NOW.date(),
+                no_forks=True,
+                no_archived=True,
+                sort="name",
+            )["projects"]
+        ] == ["beta", "zeta"]
+
+        with pytest.raises(RuntimeError, match="Unknown sort field"):
+            history.report(conn, snap, None, NOW.date(), sort="invalid")
+        for bad_top in (0, -1, True):
+            with pytest.raises(RuntimeError, match="at least 1"):
+                history.report(conn, snap, None, NOW.date(), top=bad_top)
+    finally:
+        conn.close()
+
+
+def test_cli_sort_top_and_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        history.save(
+            conn,
+            "user",
+            [
+                _repo_payload(
+                    1,
+                    "zeta",
+                    views=10,
+                    clones=50,
+                    stars=5,
+                    fork=False,
+                    archived=False,
+                ),
+                _repo_payload(
+                    2,
+                    "alpha",
+                    views=90,
+                    clones=10,
+                    stars=25,
+                    fork=True,
+                    archived=False,
+                ),
+                _repo_payload(
+                    3,
+                    "gamma",
+                    views=40,
+                    clones=20,
+                    stars=15,
+                    fork=False,
+                    archived=True,
+                ),
+            ],
+            datetime.now(UTC),
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+    runner = CliRunner()
+
+    res = runner.invoke(
+        cli.app,
+        ["--offline", "--sort", "Stars", "--top", "2", "--json", "--no-color"],
+    )
+    assert res.exit_code == 0, res.output
+    assert [p["name"] for p in json.loads(res.stdout)["projects"]] == ["alpha", "gamma"]
+
+    filtered = runner.invoke(
+        cli.app,
+        [
+            "--offline",
+            "--no-forks",
+            "--no-archived",
+            "--csv",
+            "--no-color",
+        ],
+    )
+    assert filtered.exit_code == 0, filtered.output
+    lines = filtered.stdout.strip().splitlines()
+    assert len(lines) == 2
+    assert "zeta" in lines[1]
+
+    rendered = runner.invoke(
+        cli.app,
+        ["--offline", "--sort", "name", "--no-forks", "--top", "1", "--no-color"],
+    )
+    assert rendered.exit_code == 0, rendered.output
+    assert "gamma" in rendered.stdout
+    assert "zeta" not in rendered.stdout
+
+    bad_sort = runner.invoke(cli.app, ["--offline", "--sort", "unknown", "--no-color"])
+    assert bad_sort.exit_code != 0
+    assert "Unknown sort field" in bad_sort.output
+
+    bad_top = runner.invoke(cli.app, ["--offline", "--top", "0", "--no-color"])
+    assert bad_top.exit_code != 0
+
+    bad_combo = runner.invoke(cli.app, ["--sync", "--no-forks", "--no-color"])
+    assert bad_combo.exit_code != 0
+    assert "Use --sync on its own" in bad_combo.output
