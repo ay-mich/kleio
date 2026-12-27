@@ -1,6 +1,8 @@
 import os
 import sqlite3
+import stat
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
@@ -24,6 +26,52 @@ def _version_callback(value: bool):
     if value:
         typer.echo(f"kleio {__version__}")
         raise typer.Exit()
+
+
+def _validate_output_path(path: Path) -> Path:
+    """Validate that an export destination is an existing non-symlink directory and safe file target."""
+    target = Path(os.path.abspath(path))
+    parent = target.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise RuntimeError("Use an existing, non-symlink output directory.")
+    if target.is_symlink():
+        raise RuntimeError("Refusing to write to a symlink output path.")
+    if target.exists():
+        if target.is_dir():
+            raise RuntimeError("Output path must be a file, not a directory.")
+        if os.name == "posix":
+            info = target.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_nlink != 1
+            ):
+                raise RuntimeError("Output requires a regular file owned by this user.")
+    return target
+
+
+def _write_private_output(path: Path, content: str) -> None:
+    """Atomically write exported output to a private (0o600) non-symlink file."""
+    target = _validate_output_path(path)
+    payload = (content if content.endswith("\n") else content + "\n").encode("utf-8")
+    fd, temp_name = tempfile.mkstemp(
+        prefix=".kleio-output-", suffix=".tmp", dir=target.parent
+    )
+    temporary = Path(temp_name)
+    try:
+        try:
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _parse_iso_date(value: str, flag: str) -> date:
@@ -272,7 +320,16 @@ def main(
     ),
     json: bool = typer.Option(False, "--json"),
     csv: bool = typer.Option(False, "--csv"),
-    output: str = typer.Option(None, "--export", metavar="json|csv"),
+    markdown: bool = typer.Option(False, "--markdown"),
+    export_format: str = typer.Option(None, "--export", metavar="json|csv|md"),
+    output_path: Annotated[
+        Path | None,
+        typer.Option(
+            "-o",
+            "--output",
+            help="Write exported output to a private file (mode 0600).",
+        ),
+    ] = None,
     no_color: bool = typer.Option(False, "--no-color"),
     sort: Annotated[
         str | None,
@@ -347,7 +404,9 @@ def main(
                     watch,
                     json,
                     csv,
-                    output is not None,
+                    markdown,
+                    export_format is not None,
+                    output_path is not None,
                     sort is not None,
                     top is not None,
                     no_forks,
@@ -402,14 +461,32 @@ def main(
             raise RuntimeError(
                 "Combine a package registry with a period, --trends or an export format."
             )
-        normalized_output = output.strip().lower() if output is not None else None
-        fmt = choose({"json": json, "csv": csv}, normalized_output)
+        normalized_output = (
+            export_format.strip().lower() if export_format is not None else None
+        )
+        if normalized_output == "markdown":
+            normalized_output = "md"
+        fmt = choose({"json": json, "csv": csv, "md": markdown}, normalized_output)
         if (
-            (output is not None and (json or csv))
-            or fmt not in (None, "json", "csv")
-            or (watch and fmt)
+            (export_format is not None and (json or csv or markdown))
+            or fmt not in (None, "json", "csv", "md")
+            or (watch and (fmt or output_path is not None))
         ):
-            raise RuntimeError("Use one of --json or --csv without --watch.")
+            raise RuntimeError(
+                "Use one of --json, --csv or --markdown without --watch."
+            )
+        if output_path is not None and fmt is None:
+            inferred = {
+                ".json": "json",
+                ".csv": "csv",
+                ".md": "md",
+                ".markdown": "md",
+            }.get(output_path.suffix.lower())
+            if inferred is None:
+                raise RuntimeError(
+                    "Choose an export format (--json, --csv, --markdown) or use a .json, .csv, or .md output file."
+                )
+            fmt = inferred
         if schedule is not None:
             if any(
                 [
@@ -422,6 +499,7 @@ def main(
                     offline,
                     sync,
                     fmt,
+                    output_path is not None,
                     sort is not None,
                     top is not None,
                     no_forks,
@@ -443,6 +521,7 @@ def main(
                 has_custom_range,
                 watch,
                 fmt,
+                output_path is not None,
                 offline,
                 sort is not None,
                 top is not None,
@@ -462,6 +541,8 @@ def main(
             raise RuntimeError(
                 "GitHub does not provide selectable traffic periods for this view. Omit the period."
             )
+        if output_path is not None:
+            _validate_output_path(output_path)
         last_data = None
         first_tick = True
         with closing(history.database(home / "kleio.db")) as db:
@@ -497,7 +578,11 @@ def main(
                 if sync:
                     return
                 if fmt:
-                    typer.echo(export(data, fmt))
+                    exported = export(data, fmt)
+                    if output_path is not None:
+                        _write_private_output(output_path, exported)
+                    else:
+                        typer.echo(exported)
                 else:
                     if watch and console.is_terminal:
                         console.clear()

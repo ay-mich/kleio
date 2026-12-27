@@ -23,6 +23,65 @@ LABELS = {
     "forks": "Forks",
     "watchers": "Watching",
 }
+NUMERIC_FIELDS = frozenset(
+    {
+        "views",
+        "visitors",
+        "clones",
+        "cloners",
+        "stars",
+        "forks",
+        "watchers",
+        "views_days",
+        "clones_days",
+        "downloads",
+        "count",
+        "uniques",
+        "reported_days",
+        "day",
+        "week",
+    }
+)
+
+
+def _md_cell(value):
+    return clean(num(value)).replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _md_label(field):
+    if field in LABELS:
+        return LABELS[field]
+    if field == "day":
+        return "1d"
+    if field == "week":
+        return "7d"
+    if field.endswith("_downloads"):
+        provider = field.removesuffix("_downloads")
+        title = {"pypi": "PyPI", "npm": "npm"}.get(provider, provider.title())
+        return f"{title} downloads"
+    return field.replace("_", " ").title()
+
+
+def _enrich_registries(data):
+    enriched = []
+    for project in data["projects"]:
+        row = project.copy()
+        for provider, report in data["registries"].items():
+            matches = [
+                p for p in report["packages"] if project["name"] in p["repositories"]
+            ]
+            totals = [p["downloads"] for p in matches if p["downloads"] is not None]
+            row.update(
+                {
+                    provider + "_packages": ", ".join(p["package"] for p in matches),
+                    provider + "_downloads": sum(totals) if totals else None,
+                    provider + "_start": report["start"] if matches else None,
+                    provider + "_through": report["through"] if matches else None,
+                    provider + "_status": ", ".join(p["status"] for p in matches),
+                }
+            )
+        enriched.append(row)
+    return {**data, "projects": enriched}
 
 
 def export(data, fmt):
@@ -52,14 +111,37 @@ def export(data, fmt):
         )
     if fmt == "json":
         return json.dumps(data, indent=2, ensure_ascii=False)
-    stream = io.StringIO()
     detailed = "detail" in data
+    has_registries = not detailed and bool(data.get("registries"))
+    if has_registries:
+        data = _enrich_registries(data)
+    rows = data.get("detail", data["projects"])
+    if fmt in ("md", "markdown"):
+        fields = ["name"] + (data["columns"] if detailed else list(LABELS)[1:])
+        if has_registries:
+            fields.extend(provider + "_downloads" for provider in data["registries"])
+        lines = [
+            "| " + " | ".join(_md_cell(_md_label(k)) for k in fields) + " |",
+            "| "
+            + " | ".join(
+                "---:" if (k in NUMERIC_FIELDS or k.endswith("_downloads")) else "---"
+                for k in fields
+            )
+            + " |",
+        ]
+        for row in rows:
+            record = {**data, **row}
+            lines.append(
+                "| " + " | ".join(_md_cell(record.get(k)) for k in fields) + " |"
+            )
+        return "\n".join(lines)
+    stream = io.StringIO()
     fields = ["owner", "period", "synced", "name"] + (
         data["columns"]
         if detailed
         else list(LABELS)[1:] + ["views_days", "clones_days"]
     )
-    if not detailed and data.get("registries"):
+    if has_registries:
         for provider in data["registries"]:
             fields.extend(
                 [
@@ -70,34 +152,11 @@ def export(data, fmt):
                     provider + "_status",
                 ]
             )
-        enriched = []
-        for project in data["projects"]:
-            row = project.copy()
-            for provider, report in data["registries"].items():
-                matches = [
-                    p
-                    for p in report["packages"]
-                    if project["name"] in p["repositories"]
-                ]
-                totals = [p["downloads"] for p in matches if p["downloads"] is not None]
-                row.update(
-                    {
-                        provider + "_packages": ", ".join(
-                            p["package"] for p in matches
-                        ),
-                        provider + "_downloads": sum(totals) if totals else None,
-                        provider + "_start": report["start"] if matches else None,
-                        provider + "_through": report["through"] if matches else None,
-                        provider + "_status": ", ".join(p["status"] for p in matches),
-                    }
-                )
-            enriched.append(row)
-        data = {**data, "projects": enriched}
     writer = csv.DictWriter(
         stream, fieldnames=fields, extrasaction="ignore", lineterminator="\n"
     )
     writer.writeheader()
-    for row in data.get("detail", data["projects"]):
+    for row in rows:
         record = {**data, **row}
         writer.writerow({k: csv_value(v) for k, v in record.items() if k in fields})
     return stream.getvalue().rstrip()

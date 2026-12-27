@@ -76,11 +76,12 @@ Replace `orbit` with one of your repository names.
 | `kleio --version` | Show the installed version |
 | `kleio --help` | All options |
 
-Use `--no-color` for plain text. For scripts, use `--json` or `--csv` (also available as `--export json` and `--export csv`).
+Use `--no-color` for plain text. For scripts and notes, use `--json`, `--csv`, or `--markdown` (also available as `--export json`, `--export csv`, and `--export md`). Pass `-o` / `--output <path>` to write exported output atomically with `0600` permissions (the format is inferred from `.json`, `.csv`, or `.md`/`.markdown` when omitted).
 
 ```sh
 kleio orbit --month --json > orbit.json
 kleio --csv > traffic.csv
+kleio --markdown --output traffic.md
 ```
 
 ### Reading the numbers
