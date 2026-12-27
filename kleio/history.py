@@ -177,9 +177,28 @@ def report(
     if start_date is not None and end_date is not None and start_date > end_date:
         raise ValueError("start_date must not be after end_date.")
     if repo:
-        projects = [p for p in projects if p["name"].lower() == repo.lower()]
-        if not projects:
-            raise RuntimeError(f"Unknown project {repo}. Try kleio --refresh.")
+        requested = [repo] if isinstance(repo, str) else list(repo)
+        if requested:
+            by_lower = {p["name"].lower(): p for p in projects}
+            missing = []
+            seen_missing = set()
+            selected = []
+            seen_selected = set()
+            for name in requested:
+                key = name.lower()
+                match = by_lower.get(key)
+                if match is None:
+                    if key not in seen_missing:
+                        missing.append(name)
+                        seen_missing.add(key)
+                elif key not in seen_selected:
+                    selected.append(match)
+                    seen_selected.add(key)
+            if missing:
+                label = "project" if len(missing) == 1 else "projects"
+                joined = ", ".join(m if m else repr(m) for m in missing)
+                raise RuntimeError(f"Unknown {label} {joined}. Try kleio --refresh.")
+            projects = selected
     if no_forks:
         projects = [p for p in projects if not p.get("fork")]
     if no_archived:
