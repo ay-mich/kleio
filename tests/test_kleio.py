@@ -1,13 +1,16 @@
 import io
 import json
+import re
+import subprocess
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from kleio import cli, display, github, history
+from kleio import cli, display, github, history, schedule
 
 NOW = datetime(2026, 4, 20, tzinfo=UTC)
 
@@ -1473,3 +1476,130 @@ def test_cli_sort_top_and_filters(tmp_path, monkeypatch):
     bad_combo = runner.invoke(cli.app, ["--sync", "--no-forks", "--no-color"])
     assert bad_combo.exit_code != 0
     assert "Use --sync on its own" in bad_combo.output
+
+
+def test_doctor_reports_storage_auth_and_schedule_offline(tmp_path, monkeypatch):
+    home = tmp_path / "kleio-home"
+    conn = history.database(home / "kleio.db")
+    try:
+        history.save(conn, "fictional-owner", [sample()], NOW)
+    finally:
+        conn.close()
+    (home / "sync.log").write_text("2026-04-20T00:00:00Z ok\n", encoding="utf-8")
+
+    monkeypatch.setenv("KLEIO_HOME", str(home))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected connect"))
+    monkeypatch.setattr(github, "gh_executable", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(
+        github.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=0, stdout="gho_sampletoken123\n", stderr=""
+        ),
+    )
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        cli,
+        "configure",
+        lambda action, target: (
+            "Enabled · every 12h"
+            if action == "status" and target == home
+            else pytest.fail(f"unexpected configure {action}")
+        ),
+    )
+
+    result = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert str(home) in out
+    assert "kleio.db" in out
+    assert "Integrity" in out and "ok" in out
+    assert "fictional-owner" in out
+    assert "Repositories" in out and "1" in out
+    assert "2026-04-07 to 2026-04-20" in out
+    assert "gh auth (ready)" in out
+    assert "gho_sampletoken123" not in out
+    assert "Enabled · every 12h" in out
+    assert "sync.log" in out
+
+    # Missing database and missing auth still succeed offline with clear status.
+    empty_home = tmp_path / "missing-home"
+    monkeypatch.setenv("KLEIO_HOME", str(empty_home))
+    monkeypatch.setattr(github, "gh_executable", lambda: None)
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    missing_res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert missing_res.exit_code == 0, missing_res.output
+    assert "not created yet" in missing_res.output
+    assert "missing" in missing_res.output
+    assert "none (" in missing_res.output
+    assert "unsupported on this platform" in missing_res.output
+
+    # Corrupt database is reported clearly and returns exit code 1.
+    corrupt_home = tmp_path / "corrupt-home"
+    corrupt_home.mkdir(mode=0o700)
+    (corrupt_home / "kleio.db").write_bytes(b"corrupt data")
+    monkeypatch.setenv("KLEIO_HOME", str(corrupt_home))
+    corrupt_res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert corrupt_res.exit_code == 1
+    assert "failed" in corrupt_res.output
+
+    # Reject combining --doctor with other operational flags.
+    combo = CliRunner().invoke(cli.app, ["--doctor", "--offline", "--no-color"])
+    assert combo.exit_code == 1
+    assert "Use --doctor on its own" in combo.output
+
+
+def test_doctor_auth_source_precedence_and_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path / "unused"))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+
+    monkeypatch.setenv("GH_TOKEN", "ghp_primary")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secondary")
+    res_primary = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert res_primary.exit_code == 0
+    assert "GH_TOKEN (set" in res_primary.output
+    assert "ghp_primary" not in res_primary.output
+    assert "ghp_secondary" not in res_primary.output
+
+    monkeypatch.delenv("GH_TOKEN")
+    res_secondary = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert res_secondary.exit_code == 0
+    assert "GITHUB_TOKEN (set" in res_secondary.output
+    assert "ghp_secondary" not in res_secondary.output
+
+    monkeypatch.delenv("GITHUB_TOKEN")
+    monkeypatch.setattr(github, "gh_executable", lambda: "/usr/bin/gh")
+
+    def timeout_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(github.subprocess, "run", timeout_run)
+    res_timeout = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert res_timeout.exit_code == 1
+    assert "timed out" in res_timeout.output
+    assert schedule.MAX_SYNC_LOG_BYTES == 512 * 1024
+
+
+def test_cli_sync_timestamps_stderr_and_caps_existing_sync_log(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    log_path = tmp_path / "sync.log"
+    log_path.write_text(("2026-04-01T00:00:00Z old\n" * 30000), encoding="utf-8")
+    assert log_path.stat().st_size > schedule.MAX_SYNC_LOG_BYTES
+
+    def fail_connect():
+        raise RuntimeError("offline during scheduled sync")
+
+    monkeypatch.setattr(github, "connect", fail_connect)
+    with pytest.raises(SystemExit) as exc:
+        cli.app(["--sync", "--no-color"])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z kleio: offline during scheduled sync$",
+        err,
+    )
+    assert log_path.stat().st_size <= schedule.MAX_SYNC_LOG_BYTES

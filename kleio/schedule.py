@@ -3,10 +3,12 @@
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import github
@@ -14,6 +16,109 @@ from . import github
 LABEL = "io.kleio.collect"
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 OFF = "Schedule off · local history retained"
+MAX_SYNC_LOG_BYTES = 512 * 1024
+_ISO_UTC_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s")
+
+
+def utc_timestamp():
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def validate_sync_log_path(path):
+    """Reject symlinked or non-regular sync log paths."""
+    path = Path(path)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise RuntimeError("Refusing to use a symlink as the sync log.")
+    if path.exists():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Sync log requires a regular file.")
+        if os.name == "posix" and info.st_nlink != 1:
+            raise RuntimeError(
+                "Sync log requires a regular file without extra hard links."
+            )
+
+
+class TimestampedStream:
+    """Line-buffered text stream wrapper that prefixes non-empty lines with UTC timestamps."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._buffer = ""
+
+    @property
+    def encoding(self):
+        return getattr(self._stream, "encoding", "utf-8")
+
+    @property
+    def errors(self):
+        return getattr(self._stream, "errors", "replace")
+
+    def isatty(self):
+        return False
+
+    def _write_line(self, line):
+        if not line:
+            self._stream.write("\n")
+            return
+        if not _ISO_UTC_LINE.match(line):
+            line = f"{utc_timestamp()} {line}"
+        self._stream.write(line + "\n")
+
+    def write(self, text):
+        if not text:
+            return 0
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            self._write_line(line)
+        return len(text)
+
+    def flush(self):
+        if self._buffer:
+            self._write_line(self._buffer)
+            self._buffer = ""
+        self._stream.flush()
+
+
+def trim_sync_log(path, max_bytes=MAX_SYNC_LOG_BYTES):
+    """Cap sync.log to at most max_bytes, keeping the newest complete lines."""
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be non-negative.")
+    path = Path(path)
+    validate_sync_log_path(path)
+    if not path.exists():
+        return False
+    size = path.lstat().st_size
+    if size <= max_bytes:
+        return False
+    if max_bytes == 0:
+        trimmed = b""
+    else:
+        with path.open("rb") as stream:
+            stream.seek(size - max_bytes)
+            chunk = stream.read(max_bytes)
+        nl = chunk.find(b"\n")
+        if nl != -1:
+            trimmed = chunk[nl + 1 :]
+        else:
+            start = 0
+            while start < len(chunk) and (chunk[start] & 0xC0) == 0x80:
+                start += 1
+            trimmed = chunk[start:]
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".kleio-sync-log-", delete=False
+    ) as temp:
+        try:
+            temp.write(trimmed)
+            temp.flush()
+            temp.close()
+            if os.name == "posix":
+                Path(temp.name).chmod(0o600)
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+    return True
 
 
 def seconds(value):
@@ -238,11 +343,21 @@ def _windows_sync(home, gh_dir):
     os.environ["PATH"] = gh_dir + os.pathsep + os.environ.get("PATH", "")
     for key in ("GH_TOKEN", "GITHUB_TOKEN"):
         os.environ.pop(key, None)
-    with (
-        (Path(home) / "sync.log").open("a", encoding="utf-8") as log,
-        redirect_stderr(log),
-    ):
-        app(args=["--sync"])
+    log_path = Path(home) / "sync.log"
+    validate_sync_log_path(log_path)
+    trim_sync_log(log_path)
+    try:
+        with log_path.open("a", encoding="utf-8") as log:
+            if os.name == "posix":
+                log_path.chmod(0o600)
+            stream = TimestampedStream(log)
+            with redirect_stderr(stream):
+                try:
+                    app(args=["--sync"])
+                finally:
+                    stream.flush()
+    finally:
+        trim_sync_log(log_path)
 
 
 if __name__ == "__main__":

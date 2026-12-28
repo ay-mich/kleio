@@ -8,7 +8,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from kleio import cli, github, history
+from kleio import cli, github, history, schedule
 from kleio.display import clean, export, render
 
 
@@ -203,3 +203,49 @@ def test_rate_limit_error_does_not_leak_tokens_or_bodies():
             github.get(client, "/user")
         assert "Retry after 30s" in str(error.value)
         assert "secret-token-123" not in str(error.value)
+
+
+def test_doctor_never_leaks_tokens_and_rejects_symlinks(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    secret = "secret-doctor-token-999"
+    monkeypatch.setenv("GH_TOKEN", secret)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path / "home"))
+
+    res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert res.exit_code == 0
+    assert "GH_TOKEN" in res.output
+    assert secret not in res.output
+
+    monkeypatch.setenv("GH_TOKEN", f"{secret}\nnewline")
+    bad_res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+    assert bad_res.exit_code == 1
+    assert "invalid credential format" in bad_res.output
+    assert secret not in bad_res.output
+
+    if os.name == "posix":
+        monkeypatch.delenv("GH_TOKEN", raising=False)
+        monkeypatch.setattr(github, "gh_executable", lambda: None)
+
+        real_home = tmp_path / "real-home"
+        real_home.mkdir(mode=0o700)
+        link_home = tmp_path / "link-home"
+        link_home.symlink_to(real_home, target_is_directory=True)
+        monkeypatch.setenv("KLEIO_HOME", str(link_home))
+        sym_home_res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+        assert sym_home_res.exit_code == 1
+        assert "unsafe symlink" in sym_home_res.output
+
+        target_log = tmp_path / "outside.log"
+        target_log.write_text("keep-me\n" * 60000, encoding="utf-8")
+        orig_size = target_log.stat().st_size
+        link_log = real_home / "sync.log"
+        link_log.symlink_to(target_log)
+        with pytest.raises(RuntimeError, match="symlink"):
+            schedule.trim_sync_log(link_log)
+        assert target_log.stat().st_size == orig_size
+
+        monkeypatch.setenv("KLEIO_HOME", str(real_home))
+        sym_log_res = CliRunner().invoke(cli.app, ["--doctor", "--no-color"])
+        assert sym_log_res.exit_code == 1
+        assert "unsafe symlink" in sym_log_res.output
