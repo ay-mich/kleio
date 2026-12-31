@@ -775,7 +775,15 @@ def test_version_fallback_when_package_metadata_missing(monkeypatch):
 
 @pytest.mark.parametrize(
     ("flag_value", "expected"),
-    [("JSON", "json"), ("Json", "json"), ("CSV", "csv"), ("Csv", "csv")],
+    [
+        ("JSON", "json"),
+        ("Json", "json"),
+        ("CSV", "csv"),
+        ("Csv", "csv"),
+        ("MD", "md"),
+        ("Md", "md"),
+        ("Markdown", "md"),
+    ],
 )
 def test_export_flag_case_insensitive(flag_value, expected, db, tmp_path, monkeypatch):
     monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
@@ -792,6 +800,8 @@ def test_export_flag_case_insensitive(flag_value, expected, db, tmp_path, monkey
     assert upper_result.stdout == lower_result.stdout
     if expected == "json":
         assert json.loads(upper_result.stdout)["owner"] == "user"
+    elif expected == "md":
+        assert upper_result.stdout.startswith("| Project | Views |")
     else:
         assert upper_result.stdout.startswith("owner,period")
 
@@ -1476,6 +1486,248 @@ def test_cli_sort_top_and_filters(tmp_path, monkeypatch):
     bad_combo = runner.invoke(cli.app, ["--sync", "--no-forks", "--no-color"])
     assert bad_combo.exit_code != 0
     assert "Use --sync on its own" in bad_combo.output
+
+
+def test_report_multiple_repos_and_unknown_errors(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        projects = [
+            _repo_payload(1, "Orbit", views=30, visitors=15, clones=12, cloners=6),
+            _repo_payload(2, "Lumen", views=10, visitors=5, clones=40, cloners=20),
+            _repo_payload(3, "Pulse", views=5, visitors=2, clones=3, cloners=1),
+        ]
+        history.save(conn, "user", projects, NOW)
+        snap = history.load(conn)
+
+        single = history.report(conn, snap, None, NOW.date(), repo="orbit")
+        assert [p["name"] for p in single["projects"]] == ["Orbit"]
+
+        pair = history.report(
+            conn, snap, None, NOW.date(), repo=["orbit", "LUMEN", "ORBIT"]
+        )
+        assert [p["name"] for p in pair["projects"]] == ["Lumen", "Orbit"]
+
+        all_projects = history.report(conn, snap, None, NOW.date(), repo=[])
+        assert [p["name"] for p in all_projects["projects"]] == [
+            "Lumen",
+            "Orbit",
+            "Pulse",
+        ]
+
+        with pytest.raises(RuntimeError, match=r"Unknown project nope\."):
+            history.report(conn, snap, None, NOW.date(), repo="nope")
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"Unknown projects ghost, phantom\. Try kleio --refresh\.",
+        ):
+            history.report(
+                conn,
+                snap,
+                None,
+                NOW.date(),
+                repo=["orbit", "ghost", "lumen", "phantom", "GHOST"],
+            )
+    finally:
+        conn.close()
+
+
+def test_cli_compare_multiple_repos(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        orbit = _repo_payload(1, "Orbit", views=30, visitors=15, clones=12, cloners=6)
+        orbit["referrers"] = [{"referrer": "github.com", "count": 10, "uniques": 5}]
+        orbit["paths"] = [{"path": "/user/Orbit", "count": 12, "uniques": 6}]
+        lumen = _repo_payload(2, "Lumen", views=10, visitors=5, clones=40, cloners=20)
+        pulse = _repo_payload(3, "Pulse", views=5, visitors=2, clones=3, cloners=1)
+        history.save(conn, "user", [orbit, lumen, pulse], datetime.now(UTC))
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+    runner = CliRunner()
+
+    single = runner.invoke(cli.app, ["orbit", "--offline", "--no-color"])
+    assert single.exit_code == 0, single.output
+    assert "Orbit" in single.stdout
+    assert "Lumen" not in single.stdout
+    assert "Referrers" in single.stdout
+    assert "Popular pages" in single.stdout
+    assert "Clone share" not in single.stdout
+
+    multi = runner.invoke(cli.app, ["orbit", "lumen", "--offline", "--no-color"])
+    assert multi.exit_code == 0, multi.output
+    assert "Orbit" in multi.stdout
+    assert "Lumen" in multi.stdout
+    assert "Pulse" not in multi.stdout
+    assert "Clone share" in multi.stdout
+    assert "Referrers" not in multi.stdout
+    assert "Popular pages" not in multi.stdout
+    assert "2 projects" in multi.stdout
+
+    exported_json = runner.invoke(
+        cli.app, ["orbit", "Lumen", "--offline", "--json", "--no-color"]
+    )
+    assert exported_json.exit_code == 0, exported_json.output
+    payload = json.loads(exported_json.stdout)
+    assert [p["name"] for p in payload["projects"]] == ["Lumen", "Orbit"]
+    assert "referrers" not in payload
+    assert "paths" not in payload
+
+    exported_csv = runner.invoke(
+        cli.app, ["orbit", "lumen", "--offline", "--csv", "--no-color"]
+    )
+    assert exported_csv.exit_code == 0, exported_csv.output
+    csv_lines = exported_csv.stdout.strip().splitlines()
+    assert len(csv_lines) == 3
+    assert "Lumen" in csv_lines[1]
+    assert "Orbit" in csv_lines[2]
+    assert "Pulse" not in exported_csv.stdout
+
+    missing = runner.invoke(
+        cli.app, ["orbit", "missing-a", "missing-b", "--offline", "--no-color"]
+    )
+    assert missing.exit_code == 1
+    assert "Unknown projects missing-a, missing-b" in missing.output
+
+    bad_sync = runner.invoke(cli.app, ["--sync", "orbit", "lumen", "--no-color"])
+    assert bad_sync.exit_code == 1
+    assert "Use --sync on its own" in bad_sync.output
+
+
+def test_markdown_export_and_output_file(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    out_dir = tmp_path / "exports"
+    out_dir.mkdir()
+    monkeypatch.setenv("KLEIO_HOME", str(home))
+    conn = history.database(home / "kleio.db")
+    try:
+        proj = _repo_payload(1, "orbit", views=1200, visitors=45, clones=12, cloners=6)
+        proj["paths"] = [{"path": "/docs|v1", "count": 10, "uniques": 4}]
+        history.save(conn, "user", [proj], datetime.now(UTC))
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+    runner = CliRunner()
+
+    stdout_md = runner.invoke(cli.app, ["--offline", "--markdown", "--no-color"])
+    assert stdout_md.exit_code == 0, stdout_md.output
+    md_lines = stdout_md.stdout.strip().splitlines()
+    assert md_lines[0] == (
+        "| Project | Views | Visitors | Clones | Cloners | Stars | Forks | Watching |"
+    )
+    assert md_lines[1] == "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    assert md_lines[2] == "| orbit | 1,200 | 45 | 12 | 6 | 0 | 0 | 0 |"
+
+    popular_md = runner.invoke(
+        cli.app, ["--offline", "--popular", "--export", "md", "--no-color"]
+    )
+    assert popular_md.exit_code == 0, popular_md.output
+    assert "/docs\\|v1" in popular_md.stdout
+
+    inferred_md = out_dir / "report.md"
+    res_md = runner.invoke(cli.app, ["--offline", "-o", str(inferred_md), "--no-color"])
+    assert res_md.exit_code == 0, res_md.output
+    assert res_md.stdout == ""
+    assert inferred_md.read_text(encoding="utf-8") == stdout_md.stdout
+
+    inferred_json = out_dir / "report.json"
+    res_json = runner.invoke(
+        cli.app, ["--offline", "--output", str(inferred_json), "--no-color"]
+    )
+    assert res_json.exit_code == 0, res_json.output
+    assert res_json.stdout == ""
+    assert json.loads(inferred_json.read_text(encoding="utf-8"))["owner"] == "user"
+
+    inferred_csv = out_dir / "report.csv"
+    res_csv = runner.invoke(
+        cli.app, ["--offline", "--output", str(inferred_csv), "--no-color"]
+    )
+    assert res_csv.exit_code == 0, res_csv.output
+    assert inferred_csv.read_text(encoding="utf-8").startswith("owner,period")
+
+    explicit_txt = out_dir / "report.txt"
+    res_explicit = runner.invoke(
+        cli.app,
+        ["--offline", "--markdown", "--output", str(explicit_txt), "--no-color"],
+    )
+    assert res_explicit.exit_code == 0, res_explicit.output
+    assert explicit_txt.read_text(encoding="utf-8") == stdout_md.stdout
+
+    unknown_ext = out_dir / "report.txt"
+    bad_ext = runner.invoke(
+        cli.app, ["--offline", "--output", str(unknown_ext), "--no-color"]
+    )
+    assert bad_ext.exit_code == 1
+    assert "export format" in bad_ext.output.lower()
+
+    bad_watch = runner.invoke(
+        cli.app, ["--offline", "--watch", "--output", str(inferred_md), "--no-color"]
+    )
+    assert bad_watch.exit_code == 1
+
+    bad_sync = runner.invoke(
+        cli.app, ["--sync", "--output", str(inferred_md), "--no-color"]
+    )
+    assert bad_sync.exit_code == 1
+    assert "Use --sync on its own" in bad_sync.output
+
+    bad_combo = runner.invoke(
+        cli.app, ["--offline", "--json", "--markdown", "--no-color"]
+    )
+    assert bad_combo.exit_code == 1
+
+
+def test_markdown_export_includes_registries():
+    data = {
+        "owner": "user",
+        "period": "30 days",
+        "synced": "2026-04-20T00:00:00+00:00",
+        "projects": [
+            {
+                "name": "orbit",
+                "views": 10,
+                "visitors": 5,
+                "clones": 3,
+                "cloners": 2,
+                "stars": 1,
+                "forks": 0,
+                "watchers": 1,
+            }
+        ],
+        "registries": {
+            "pypi": {
+                "provider": "pypi",
+                "metric": "downloads",
+                "days": 30,
+                "start": "2026-03-22",
+                "through": "2026-04-20",
+                "packages": [
+                    {
+                        "name": "orbit",
+                        "package": "orbit-cli",
+                        "repositories": ["orbit"],
+                        "downloads": 2500,
+                        "status": "ok",
+                        "checked": "2026-04-20",
+                        "latest": "2026-04-20",
+                        "reported_days": 30,
+                        "day": 100,
+                        "week": 600,
+                    }
+                ],
+            }
+        },
+    }
+    portfolio_md = display.export(data, "markdown")
+    assert "PyPI downloads" in portfolio_md
+    assert "2,500" in portfolio_md
+
+    dedicated_md = display.export({**data, "registry": "pypi"}, "md")
+    assert "| Project | Provider |" in dedicated_md
+    assert "| orbit | pypi |" in dedicated_md
 
 
 def test_doctor_reports_storage_auth_and_schedule_offline(tmp_path, monkeypatch):

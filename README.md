@@ -53,6 +53,7 @@ Replace `orbit` with one of your repository names.
 | --- | --- |
 | `kleio` | All projects, sorted by clone count |
 | `kleio orbit` | Project trends, referring sites and popular pages |
+| `kleio orbit lumen` | Compare two or more named projects side by side |
 | `kleio orbit --month --trends` | Up to 30 days of daily activity |
 | `kleio --days 14` | Last 14 UTC calendar days |
 | `kleio --since 2026-04-01 --until 2026-04-15` | Recorded activity between two UTC dates (inclusive) |
@@ -77,11 +78,12 @@ Replace `orbit` with one of your repository names.
 | `kleio --version` | Show the installed version |
 | `kleio --help` | All options |
 
-Use `--no-color` for plain text. For scripts, use `--json` or `--csv` (also available as `--export json` and `--export csv`).
+Use `--no-color` for plain text. For scripts and notes, use `--json`, `--csv`, or `--markdown` (also available as `--export json`, `--export csv`, and `--export md`). Pass `-o` / `--output <path>` to write exported output atomically with `0600` permissions (the format is inferred from `.json`, `.csv`, or `.md`/`.markdown` when omitted).
 
 ```sh
 kleio orbit --month --json > orbit.json
 kleio --csv > traffic.csv
+kleio --markdown --output traffic.md
 ```
 
 ### Reading the numbers
