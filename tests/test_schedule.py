@@ -1,6 +1,9 @@
+import io
 import os
 import plistlib
+import re
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -235,3 +238,56 @@ def test_mac_bootout_already_unloaded(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule.subprocess, "run", fake_real_failure)
     with pytest.raises(RuntimeError, match="Could not unload"):
         schedule.schedule("off", tmp_path)
+
+
+def test_timestamped_stream_and_trim_sync_log(tmp_path):
+    buf = io.StringIO()
+    stream = schedule.TimestampedStream(buf)
+    stream.write("kleio: first error\n")
+    stream.write("2026-04-20T12:00:00Z already timestamped\n")
+    stream.write("partial")
+    stream.flush()
+    lines = buf.getvalue().splitlines()
+    assert len(lines) == 3
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z kleio: first error$", lines[0]
+    )
+    assert lines[1] == "2026-04-20T12:00:00Z already timestamped"
+    assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z partial$", lines[2])
+
+    log_path = tmp_path / "sync.log"
+    assert schedule.trim_sync_log(log_path) is False
+    log_path.write_text("small line\n", encoding="utf-8")
+    assert schedule.trim_sync_log(log_path, max_bytes=1024) is False
+
+    old_lines = [
+        f"2026-04-01T00:00:00Z old-{i:05d} " + ("x" * 90) + "\n" for i in range(6000)
+    ]
+    log_path.write_text("".join(old_lines), encoding="utf-8")
+    assert log_path.stat().st_size > schedule.MAX_SYNC_LOG_BYTES
+    assert schedule.trim_sync_log(log_path) is True
+    assert log_path.stat().st_size <= schedule.MAX_SYNC_LOG_BYTES
+    kept = log_path.read_text(encoding="utf-8").splitlines()
+    assert kept[-1].startswith("2026-04-01T00:00:00Z old-05999 ")
+    assert all(line.startswith("2026-04-01T00:00:00Z old-") for line in kept)
+    if os.name == "posix":
+        assert log_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_windows_sync_timestamps_and_caps_sync_log(monkeypatch, tmp_path):
+    log_path = tmp_path / "sync.log"
+    log_path.write_text(("2026-04-01T00:00:00Z old\n" * 30000), encoding="utf-8")
+    assert log_path.stat().st_size > schedule.MAX_SYNC_LOG_BYTES
+
+    def fake_app(args):
+        assert args == ["--sync"]
+        print("kleio: simulated failure", file=sys.stderr)
+
+    monkeypatch.setattr(cli, "app", fake_app)
+    schedule._windows_sync(str(tmp_path), "github-dir")
+    assert log_path.stat().st_size <= schedule.MAX_SYNC_LOG_BYTES
+    last_line = log_path.read_text(encoding="utf-8").splitlines()[-1]
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z kleio: simulated failure$",
+        last_line,
+    )

@@ -74,6 +74,7 @@ Replace `orbit` with one of your repository names.
 | `kleio --offline` | Show saved local history without network requests |
 | `kleio --sort stars --top 10` | Sort by `clones`, `views`, `visitors`, `cloners`, `stars`, `forks`, `watchers` or `name`, and cap to top N |
 | `kleio --no-forks --no-archived` | Exclude forked or archived repositories |
+| `kleio --doctor` | Check `KLEIO_HOME`, database integrity, auth source, and schedule health offline |
 | `kleio --version` | Show the installed version |
 | `kleio --help` | All options |
 
@@ -136,7 +137,7 @@ kleio --schedule off
 
 Built-in jobs run as your signed-in user. The first run follows the interval. Use `kleio --sync` for an immediate silent collection. Each sync updates overlapping dates in place. Gaps beyond GitHub's window cannot be backfilled.
 
-After switching from `kleio` to `kleio-cli` or moving a macOS installation, run `kleio --schedule status`. Reapply your interval (for example, `kleio --schedule 12h`) from the current installation with the same `KLEIO_HOME`. If collection itself exited with an error, inspect the local `sync.log` before retrying.
+After switching from `kleio` to `kleio-cli` or moving a macOS installation, run `kleio --schedule status` or `kleio --doctor`. Reapply your interval (for example, `kleio --schedule 12h`) from the current installation with the same `KLEIO_HOME`. If collection itself exited with an error, inspect the local `sync.log` before retrying (scheduled syncs prefix error lines with UTC timestamps and cap `sync.log` at 512 KiB).
 
 Disable scheduling before uninstalling or moving the installation. Turning it off preserves your history.
 
@@ -146,6 +147,6 @@ Kleio makes read-only requests to GitHub. Public discovery and downloads use a s
 
 Kleio stores project metadata, traffic counts, top paths and referrers in `kleio.db`. Credentials stay out of the database and task definitions. People and release details are fetched on demand. The database and exports are ordinary local files. Keep them private.
 
-To change the data directory, set `KLEIO_HOME` outside your checkout before running Kleio or configuring a schedule. Scheduled errors go to `sync.log` there. If an automatic refresh fails, Kleio warns and shows the last saved snapshot. An explicit refresh reports the error.
+To change the data directory, set `KLEIO_HOME` outside your checkout before running Kleio or configuring a schedule. Scheduled errors go to `sync.log` there with UTC timestamps and automatic 512 KiB trimming. Run `kleio --doctor` to inspect `KLEIO_HOME`, database health, active auth source (without printing tokens), and schedule status offline. If an automatic refresh fails, Kleio warns and shows the last saved snapshot. An explicit refresh reports the error.
 
 [Contributing](https://github.com/ay-mich/kleio/blob/v0.2.0/CONTRIBUTING.md) · [Security](https://github.com/ay-mich/kleio/blob/v0.2.0/SECURITY.md) · [Changelog](https://github.com/ay-mich/kleio/blob/v0.2.0/CHANGELOG.md) · [MIT license](https://github.com/ay-mich/kleio/blob/v0.2.0/LICENSE)

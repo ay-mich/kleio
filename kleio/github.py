@@ -73,6 +73,41 @@ def gh_executable():
     return None
 
 
+def _valid_token(token):
+    return bool(token) and token.isascii() and token.isprintable() and " " not in token
+
+
+def auth_source():
+    """Describe active GitHub credential resolution offline without exposing secrets."""
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = os.getenv(name)
+        if value:
+            if _valid_token(value):
+                return name, "set (unset for --schedule)", False
+            return name, "invalid credential format", True
+    gh = gh_executable()
+    if not gh:
+        return "none", "gh CLI not found and GH_TOKEN/GITHUB_TOKEN unset", False
+    try:
+        probe = subprocess.run(
+            [gh, "auth", "token", "--hostname", "github.com"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return "gh auth", "timed out checking saved login", True
+    except (OSError, subprocess.SubprocessError):
+        return "gh auth", "unavailable", False
+    token = (probe.stdout or "").strip()
+    if probe.returncode != 0 or not token:
+        return "none", "not signed in (run gh auth login or set GH_TOKEN)", False
+    if not _valid_token(token):
+        return "gh auth", "invalid credential format", True
+    return "gh auth", "ready", False
+
+
 def connect():
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
@@ -88,7 +123,7 @@ def connect():
             ).strip()
         except (OSError, subprocess.SubprocessError):
             raise RuntimeError("Sign in with gh auth login or set GH_TOKEN.") from None
-    if not token or not token.isascii() or not token.isprintable() or " " in token:
+    if not _valid_token(token):
         raise RuntimeError(
             "Invalid GitHub credential. Check gh auth status or your token."
         )

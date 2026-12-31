@@ -4,6 +4,7 @@
 
 - Support comparing multiple named repositories in one command (`kleio orbit lumen`), preserving single-project detail panels for one repository and naming missing projects on unknown inputs.
 - Add Markdown table export (`--markdown` / `--export md`) with pipe and control-character escaping, plus atomic symlink-safe `0o600` file output via `-o` / `--output` with automatic format inference.
+- Prefix scheduled `sync.log` error lines with UTC ISO timestamps and cap `sync.log` size at 512 KiB, and add `kleio --doctor` for offline storage, database integrity, auth source, and schedule diagnostics.
 - Support custom UTC date windows via `--days N`, `--since YYYY-MM-DD`, and `--until YYYY-MM-DD` across recorded traffic, star/fork history, package registries, and `--people`.
 - Add `--sort`, `--top`, `--no-forks`, and `--no-archived` options to sort, cap, and filter repository reports, and persist `fork` and `archived` flags in GitHub collection snapshots.
 - Add a frozen `v0.1.0` SQLite compatibility fixture and migration regression tests covering `history.load()`, `history.report()`, `history.save()`, and offline CLI read commands.
