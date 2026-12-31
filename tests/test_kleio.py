@@ -1485,6 +1485,114 @@ def test_cli_sort_top_and_filters(tmp_path, monkeypatch):
     assert "Use --sync on its own" in bad_combo.output
 
 
+def test_report_multiple_repos_and_unknown_errors(tmp_path):
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        projects = [
+            _repo_payload(1, "Orbit", views=30, visitors=15, clones=12, cloners=6),
+            _repo_payload(2, "Lumen", views=10, visitors=5, clones=40, cloners=20),
+            _repo_payload(3, "Pulse", views=5, visitors=2, clones=3, cloners=1),
+        ]
+        history.save(conn, "user", projects, NOW)
+        snap = history.load(conn)
+
+        single = history.report(conn, snap, None, NOW.date(), repo="orbit")
+        assert [p["name"] for p in single["projects"]] == ["Orbit"]
+
+        pair = history.report(
+            conn, snap, None, NOW.date(), repo=["orbit", "LUMEN", "ORBIT"]
+        )
+        assert [p["name"] for p in pair["projects"]] == ["Lumen", "Orbit"]
+
+        all_projects = history.report(conn, snap, None, NOW.date(), repo=[])
+        assert [p["name"] for p in all_projects["projects"]] == [
+            "Lumen",
+            "Orbit",
+            "Pulse",
+        ]
+
+        with pytest.raises(RuntimeError, match=r"Unknown project nope\."):
+            history.report(conn, snap, None, NOW.date(), repo="nope")
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"Unknown projects ghost, phantom\. Try kleio --refresh\.",
+        ):
+            history.report(
+                conn,
+                snap,
+                None,
+                NOW.date(),
+                repo=["orbit", "ghost", "lumen", "phantom", "GHOST"],
+            )
+    finally:
+        conn.close()
+
+
+def test_cli_compare_multiple_repos(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEIO_HOME", str(tmp_path))
+    conn = history.database(tmp_path / "kleio.db")
+    try:
+        orbit = _repo_payload(1, "Orbit", views=30, visitors=15, clones=12, cloners=6)
+        orbit["referrers"] = [{"referrer": "github.com", "count": 10, "uniques": 5}]
+        orbit["paths"] = [{"path": "/user/Orbit", "count": 12, "uniques": 6}]
+        lumen = _repo_payload(2, "Lumen", views=10, visitors=5, clones=40, cloners=20)
+        pulse = _repo_payload(3, "Pulse", views=5, visitors=2, clones=3, cloners=1)
+        history.save(conn, "user", [orbit, lumen, pulse], datetime.now(UTC))
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(github, "connect", lambda: pytest.fail("unexpected fetch"))
+    runner = CliRunner()
+
+    single = runner.invoke(cli.app, ["orbit", "--offline", "--no-color"])
+    assert single.exit_code == 0, single.output
+    assert "Orbit" in single.stdout
+    assert "Lumen" not in single.stdout
+    assert "Referrers" in single.stdout
+    assert "Popular pages" in single.stdout
+    assert "Clone share" not in single.stdout
+
+    multi = runner.invoke(cli.app, ["orbit", "lumen", "--offline", "--no-color"])
+    assert multi.exit_code == 0, multi.output
+    assert "Orbit" in multi.stdout
+    assert "Lumen" in multi.stdout
+    assert "Pulse" not in multi.stdout
+    assert "Clone share" in multi.stdout
+    assert "Referrers" not in multi.stdout
+    assert "Popular pages" not in multi.stdout
+    assert "2 projects" in multi.stdout
+
+    exported_json = runner.invoke(
+        cli.app, ["orbit", "Lumen", "--offline", "--json", "--no-color"]
+    )
+    assert exported_json.exit_code == 0, exported_json.output
+    payload = json.loads(exported_json.stdout)
+    assert [p["name"] for p in payload["projects"]] == ["Lumen", "Orbit"]
+    assert "referrers" not in payload
+    assert "paths" not in payload
+
+    exported_csv = runner.invoke(
+        cli.app, ["orbit", "lumen", "--offline", "--csv", "--no-color"]
+    )
+    assert exported_csv.exit_code == 0, exported_csv.output
+    csv_lines = exported_csv.stdout.strip().splitlines()
+    assert len(csv_lines) == 3
+    assert "Lumen" in csv_lines[1]
+    assert "Orbit" in csv_lines[2]
+    assert "Pulse" not in exported_csv.stdout
+
+    missing = runner.invoke(
+        cli.app, ["orbit", "missing-a", "missing-b", "--offline", "--no-color"]
+    )
+    assert missing.exit_code == 1
+    assert "Unknown projects missing-a, missing-b" in missing.output
+
+    bad_sync = runner.invoke(cli.app, ["--sync", "orbit", "lumen", "--no-color"])
+    assert bad_sync.exit_code == 1
+    assert "Use --sync on its own" in bad_sync.output
+
+
 def test_markdown_export_and_output_file(tmp_path, monkeypatch):
     home = tmp_path / "home"
     out_dir = tmp_path / "exports"

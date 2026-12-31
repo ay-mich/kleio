@@ -53,6 +53,7 @@ Replace `orbit` with one of your repository names.
 | --- | --- |
 | `kleio` | All projects, sorted by clone count |
 | `kleio orbit` | Project trends, referring sites and popular pages |
+| `kleio orbit lumen` | Compare two or more named projects side by side |
 | `kleio orbit --month --trends` | Up to 30 days of daily activity |
 | `kleio --days 14` | Last 14 UTC calendar days |
 | `kleio --since 2026-04-01 --until 2026-04-15` | Recorded activity between two UTC dates (inclusive) |
