@@ -209,9 +209,12 @@ def data_home():
 
 @app.command()
 def main(
-    repo: str = typer.Argument(
-        None, help="Project name. Omit for your public portfolio."
-    ),
+    repos: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Project names. Omit for your public portfolio.",
+        ),
+    ] = None,
     today: bool = typer.Option(False, "--today", help="Today in UTC"),
     week: bool = typer.Option(False, "--week", help="Last 7 calendar days"),
     month: bool = typer.Option(False, "--month", help="Last 30 calendar days"),
@@ -320,7 +323,7 @@ def main(
         if backup_path is not None or check_integrity:
             if (backup_path is not None and check_integrity) or any(
                 [
-                    repo,
+                    repos,
                     today,
                     week,
                     month,
@@ -413,7 +416,7 @@ def main(
         if schedule is not None:
             if any(
                 [
-                    repo,
+                    repos,
                     kind,
                     days is not None,
                     has_custom_range,
@@ -437,7 +440,7 @@ def main(
             )
         if sync and any(
             [
-                repo,
+                repos,
                 kind,
                 days is not None,
                 has_custom_range,
@@ -471,7 +474,7 @@ def main(
                         db,
                         (refresh and first_tick) or sync,
                         days,
-                        repo,
+                        repos,
                         kind,
                         registry,
                         metric,

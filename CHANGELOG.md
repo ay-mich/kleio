@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support comparing multiple named repositories in one command (`kleio orbit lumen`), preserving single-project detail panels for one repository and naming missing projects on unknown inputs.
 - Support custom UTC date windows via `--days N`, `--since YYYY-MM-DD`, and `--until YYYY-MM-DD` across recorded traffic, star/fork history, package registries, and `--people`.
 - Add `--sort`, `--top`, `--no-forks`, and `--no-archived` options to sort, cap, and filter repository reports, and persist `fork` and `archived` flags in GitHub collection snapshots.
 - Add a frozen `v0.1.0` SQLite compatibility fixture and migration regression tests covering `history.load()`, `history.report()`, `history.save()`, and offline CLI read commands.
