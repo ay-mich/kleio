@@ -287,7 +287,8 @@ def report(
                 "latest": last,
             }
         )
-    if start_date is not None or end_date is not None:
+    has_range = start_date is not None or end_date is not None
+    if has_range:
         end = end_date or today
         if start_date is not None:
             start = start_date.isoformat()
@@ -329,7 +330,7 @@ def report(
                     "before": sum(counts[:half]),
                     "after": sum(counts[-half:]),
                 }
-        if days is None:
+        if days is None and not has_range:
 
             def recent(length: int, series: dict[str, int] = values) -> int | None:
                 first = (end - timedelta(days=length - 1)).isoformat()

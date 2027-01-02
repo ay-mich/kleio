@@ -998,7 +998,12 @@ def test_cli_custom_date_windows_and_registries(tmp_path, monkeypatch):
             )
             conn.executemany(
                 "INSERT INTO registry_counts VALUES('pypi', 'sample-pkg', 'downloads', ?, '', ?)",
-                [("2026-04-08", 10), ("2026-04-12", 25), ("2026-04-19", 50)],
+                [
+                    ("2026-04-08", 10),
+                    ("2026-04-11", 12),
+                    ("2026-04-12", 25),
+                    ("2026-04-19", 50),
+                ],
             )
     finally:
         conn.close()
@@ -1030,23 +1035,30 @@ def test_cli_custom_date_windows_and_registries(tmp_path, monkeypatch):
     assert payload_range["projects"][0]["views"] == 12
     assert payload_range["projects"][0]["clones"] == 5
 
-    res_pypi = runner.invoke(
-        cli.app,
-        [
-            "--pypi",
-            "--since",
-            "2026-04-08",
-            "--until",
-            "2026-04-15",
-            "--offline",
-            "--json",
-            "--no-color",
-        ],
-    )
+    pypi_range = [
+        "--pypi",
+        "--since",
+        "2026-04-11",
+        "--until",
+        "2026-04-12",
+        "--offline",
+        "--no-color",
+    ]
+    res_pypi = runner.invoke(cli.app, [*pypi_range, "--json"])
     assert res_pypi.exit_code == 0, res_pypi.output
     payload_pypi = json.loads(res_pypi.stdout)
-    assert payload_pypi["period"] == "2026-04-08 to 2026-04-15"
-    assert payload_pypi["packages"][0]["downloads"] == 35
+    assert payload_pypi["period"] == "2026-04-11 to 2026-04-12"
+    package = payload_pypi["packages"][0]
+    assert package["downloads"] == 37
+    assert "day" not in package and "week" not in package
+
+    res_pypi_table = runner.invoke(cli.app, pypi_range, terminal_width=100)
+    assert res_pypi_table.exit_code == 0, res_pypi_table.output
+    headers = next(
+        line.split() for line in res_pypi_table.stdout.splitlines() if "Package" in line
+    )
+    assert "2d" in headers
+    assert "1d" not in headers and "7d" not in headers
 
     res_since = runner.invoke(
         cli.app, ["--since", "2026-04-10", "--offline", "--no-color"]
