@@ -4,10 +4,12 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -18,13 +20,18 @@ MAX_RETRIES = 2
 
 
 class GitHubError(RuntimeError):
-    def __init__(self, message, status_code=None, rate_limited=False):
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        rate_limited: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.rate_limited = rate_limited
 
 
-def _retry_delay(headers):
+def _retry_delay(headers: Mapping[str, str]) -> str | None:
     value = headers.get("Retry-After")
     if not value:
         return None
@@ -43,7 +50,7 @@ def _retry_delay(headers):
     return f"Retry after {parsed.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}"
 
 
-def _rate_limit_hint(headers):
+def _rate_limit_hint(headers: Mapping[str, str]) -> str:
     parts = []
     reset = headers.get("X-RateLimit-Reset")
     if reset:
@@ -61,7 +68,7 @@ def _rate_limit_hint(headers):
     return ". ".join(parts) + "." if parts else ""
 
 
-def gh_executable():
+def gh_executable() -> str | None:
     """Resolve gh on an absolute PATH, avoiding Windows implicit cwd lookup."""
     name = "gh.exe" if os.name == "nt" else "gh"
     for directory in os.get_exec_path():
@@ -73,11 +80,11 @@ def gh_executable():
     return None
 
 
-def _valid_token(token):
+def _valid_token(token: str) -> bool:
     return bool(token) and token.isascii() and token.isprintable() and " " not in token
 
 
-def auth_source():
+def auth_source() -> tuple[str, str, bool]:
     """Describe active GitHub credential resolution offline without exposing secrets."""
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):
         value = os.getenv(name)
@@ -108,7 +115,7 @@ def auth_source():
     return "gh auth", "ready", False
 
 
-def connect():
+def connect() -> httpx.Client:
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
         gh = gh_executable()
@@ -140,7 +147,7 @@ def connect():
     )
 
 
-def get(client, path, **params):
+def get(client: httpx.Client, path: str, **params: Any) -> Any:
     headers = (
         {"Accept": "application/vnd.github.star+json"}
         if params.pop("dated", False)
@@ -158,6 +165,7 @@ def get(client, path, **params):
             time.sleep(0.5 * (2**attempt))
             continue
         break
+    assert response is not None
     if response.is_success:
         return [] if response.status_code == 204 else response.json()
     status = response.status_code
@@ -184,7 +192,7 @@ def get(client, path, **params):
     )
 
 
-def pages(client, path, **params):
+def pages(client: httpx.Client, path: str, **params: Any) -> Iterator[dict[str, Any]]:
     page = 1
     while True:
         items = get(client, path, per_page=100, page=page, **params)
@@ -194,7 +202,7 @@ def pages(client, path, **params):
         page += 1
 
 
-def collect(client):
+def collect(client: httpx.Client) -> tuple[str, list[dict[str, Any]]]:
     owner = get(client, "/user")["login"]
     projects = [
         r
@@ -206,9 +214,9 @@ def collect(client):
     if not projects:
         raise RuntimeError("No public projects found for this account.")
 
-    def project(repo):
+    def project(repo: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         root = f"/repos/{repo['full_name']}"
-        data = {
+        data: dict[str, Any] = {
             "id": repo["id"],
             "name": repo["name"],
             "stars": repo["stargazers_count"],
@@ -241,7 +249,13 @@ def collect(client):
     return owner, collected
 
 
-def details(client, owner, repo, kind, since=None):
+def details(
+    client: httpx.Client,
+    owner: str,
+    repo: str,
+    kind: str,
+    since: str | None = None,
+) -> list[dict[str, Any]]:
     root = f"/repos/{owner}/{repo}"
     if kind == "releases":
         return [
@@ -275,7 +289,7 @@ def details(client, owner, repo, kind, since=None):
                     }
                 )
         return sorted(events, key=lambda e: e["date"], reverse=True)
-    roles = {}
+    roles: dict[str, dict[str, None]] = {}
     for endpoint, role in [
         ("stargazers", "star"),
         ("forks", "fork"),

@@ -1,7 +1,10 @@
 """Package views shared by download providers."""
 
+from collections.abc import Iterator
 from datetime import date, timedelta
+from typing import Any
 
+from rich.console import Console
 from rich.text import Text
 
 from .formatting import clean, num, spark, table
@@ -18,7 +21,7 @@ METRICS = {
 }
 
 
-def fields(report):
+def fields(report: dict[str, Any]) -> list[str]:
     columns = ["package", "status", "latest", "reported_days"]
     if report["metric"] != "downloads":
         columns.append(report["metric"])
@@ -27,7 +30,7 @@ def fields(report):
     return columns + ["downloads"]
 
 
-def records(report):
+def records(report: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for package in report["packages"]:
         if report["metric"] == "downloads":
             yield package
@@ -36,20 +39,22 @@ def records(report):
                 yield {**package, report["metric"]: label, "downloads": n}
 
 
-def chart(item, report, width):
+def chart(item: dict[str, Any], report: dict[str, Any], width: int) -> Text:
     daily = item["daily"]
     if not daily:
         return Text("—", "dim")
     first = date.fromisoformat(report["start"] or min(daily))
     end = date.fromisoformat(report["through"])
-    values = []
+    values: list[int | None] = []
     for i in range((end - first).days + 1):
         n = daily.get((first + timedelta(days=i)).isoformat())
         values.append(sum(n.values()) if isinstance(n, dict) else n)
     return Text(spark(values, width), "cyan")
 
 
-def render_registry(c, report, dedicated, trends):
+def render_registry(
+    c: Console, report: dict[str, Any], dedicated: bool, trends: bool
+) -> None:
     packages = report["packages"]
     metric = report["metric"]
     name = TITLES.get(report["provider"], report["provider"])
@@ -79,9 +84,9 @@ def render_registry(c, report, dedicated, trends):
         known = [p for p in packages if p["downloads"] is not None]
         plot = c.width >= 67 and not trends
         show_repo = c.width >= 76 and any(p["name"] != p["package"] for p in packages)
-        rows = []
+        rows: list[list[Any]] = []
         for p in packages:
-            numbers = [num(p[k]) for k in cols]
+            numbers: list[str | Text] = [num(p[k]) for k in cols]
             if not p["daily"] and p["status"] != "ok":
                 numbers[-1] = Text(
                     p["status"], "yellow" if p["status"] != "pending" else "dim"

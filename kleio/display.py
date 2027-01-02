@@ -1,8 +1,11 @@
 import csv
 import io
 import json
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from typing import Any
 
+from rich.console import Console
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
@@ -44,11 +47,11 @@ NUMERIC_FIELDS = frozenset(
 )
 
 
-def _md_cell(value):
+def _md_cell(value: object) -> str:
     return clean(num(value)).replace("\\", "\\\\").replace("|", "\\|")
 
 
-def _md_label(field):
+def _md_label(field: str) -> str:
     if field in LABELS:
         return LABELS[field]
     if field == "day":
@@ -62,8 +65,8 @@ def _md_label(field):
     return field.replace("_", " ").title()
 
 
-def _enrich_registries(data):
-    enriched = []
+def _enrich_registries(data: dict[str, Any]) -> dict[str, Any]:
+    enriched: list[dict[str, Any]] = []
     for project in data["projects"]:
         row = project.copy()
         for provider, report in data["registries"].items():
@@ -84,7 +87,7 @@ def _enrich_registries(data):
     return {**data, "projects": enriched}
 
 
-def export(data, fmt):
+def export(data: dict[str, Any], fmt: str) -> str:
     selected = data.get("registry")
     if selected:
         report = data["registries"][selected]
@@ -162,29 +165,33 @@ def export(data, fmt):
     return stream.getvalue().rstrip()
 
 
-def sequence(projects, metric):
+def sequence(projects: Sequence[dict[str, Any]], metric: str) -> list[int | None]:
     key = "daily" if metric in ("views", "clones") else "history"
     days = {day for r in projects for day in r[key]}
     if not days:
         return []
     start = date.fromisoformat(min(days))
     end = date.fromisoformat(max(days))
-    values = []
+    values: list[int | None] = []
     for i in range((end - start).days + 1):
         day = (start + timedelta(days=i)).isoformat()
-        parts = [r[key].get(day, {}).get(metric) for r in projects]
-        values.append(None if None in parts else sum(parts))
+        parts: list[int | None] = [r[key].get(day, {}).get(metric) for r in projects]
+        values.append(
+            None
+            if any(p is None for p in parts)
+            else sum(p for p in parts if p is not None)
+        )
     return values
 
 
-def summary(c, projects):
+def summary(c: Console, projects: Sequence[dict[str, Any]]) -> None:
     grid = Table.grid(expand=True, padding=(0, 2))
     metrics = ["views", "clones", "stars", "forks"]
     for _ in metrics:
         grid.add_column(ratio=1)
     grid.add_row(*(Text(k.upper(), style="dim") for k in metrics))
-    numbers = []
-    charts = []
+    numbers: list[Text] = []
+    charts: list[Text] = []
     for k in metrics:
         vals = [r[k] for r in projects if r[k] is not None]
         value = num(sum(vals) if vals else None)
@@ -208,7 +215,7 @@ def summary(c, projects):
         c.print("  * Some projects have no reported data.", style="dim")
 
 
-def render(c, data, kind):
+def render(c: Console, data: dict[str, Any], kind: str | None) -> None:
     projects = data["projects"]
     width = c.width
     c.print()
@@ -249,9 +256,9 @@ def render(c, data, kind):
             or k not in ("visitors", "cloners")
         ]
         plot = width >= 90 or (width >= 56 and len(fields) <= 3)
-        metric = {"visitors": "views", "stars": "stars"}.get(kind, "clones")
+        metric = {"visitors": "views", "stars": "stars"}.get(kind or "", "clones")
 
-        def line(r):
+        def line(r: dict[str, Any]) -> Text:
             return Text(spark(sequence([r], metric), 14), style=ACCENT)
 
         table(
@@ -276,14 +283,15 @@ def render(c, data, kind):
                         continue
                     values = sequence([r], k)
                     delta = Text()
-                    if len(values) >= 2 and None not in values:
+                    if len(values) >= 2 and all(v is not None for v in values):
+                        series = [v for v in values if v is not None]
                         if k in ("views", "clones"):
-                            half = len(values) // 2
-                            before, after = sum(values[:half]), sum(values[-half:])
+                            half = len(series) // 2
+                            before, after = sum(series[:half]), sum(series[-half:])
                             change = after - before
                             label = f"last {half}d vs first {half}d  {change:+,}"
                         else:
-                            change = values[-1] - values[0]
+                            change = series[-1] - series[0]
                             label = f"{change:+,} since start"
                         if width >= 64:
                             delta = Text(
@@ -354,7 +362,7 @@ def render(c, data, kind):
         cols = ["name"] + data["columns"]
         c.print(
             Text(
-                "  " + clean(kind.title()) + " · " + clean(data["scope"]),
+                "  " + clean((kind or "").title()) + " · " + clean(data["scope"]),
                 style="bold",
             )
         )

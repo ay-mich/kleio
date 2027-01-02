@@ -5,8 +5,10 @@ import tomllib
 from datetime import date
 from urllib.parse import urlsplit
 
+import httpx
 
-def normalize(name):
+
+def normalize(name: str) -> str:
     if not isinstance(name, str) or not re.fullmatch(
         r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?", name
     ):
@@ -14,7 +16,7 @@ def normalize(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def matches(url, project):
+def matches(url: object, project: str) -> bool:
     if not isinstance(url, str):
         return False
     parsed = urlsplit(url)
@@ -27,16 +29,18 @@ def matches(url, project):
 
 
 class PyPI:
-    key = "pypi"
-    dimensions = {
+    key: str = "pypi"
+    dimensions: dict[str, str] = {
         "downloads": "overall",
         "python": "python_minor",
         "platform": "system",
     }
-    normalize = staticmethod(normalize)
+
+    def normalize(self, name: str) -> str:
+        return normalize(name)
 
     @staticmethod
-    def discover(client, project):
+    def discover(client: httpx.Client, project: str) -> list[str]:
         # Never execute code from the repository or trust a name match alone.
         if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", project):
             raise ValueError("Invalid repository")
@@ -70,7 +74,9 @@ class PyPI:
             return [package]
         return []
 
-    def fetch(self, client, package, dimension):
+    def fetch(
+        self, client: httpx.Client, package: str, dimension: str
+    ) -> dict[str, dict[str, int]]:
         endpoint = self.dimensions[dimension]
         params = {"mirrors": "false"} if dimension == "downloads" else {}
         response = client.get(
@@ -85,7 +91,7 @@ class PyPI:
             payload["data"], list
         ):
             raise ValueError("Unexpected PyPI Stats response")
-        series = {}
+        series: dict[str, dict[str, int]] = {}
         for row in payload["data"]:
             category = row["category"]
             if dimension == "downloads":

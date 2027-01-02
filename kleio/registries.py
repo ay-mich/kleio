@@ -4,15 +4,18 @@ import json
 import sqlite3
 import tomllib
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, TypeAlias
 
 import httpx
 
 from .npm import Npm
 from .pypi import PyPI
+
+Snapshot: TypeAlias = tuple[str, str, list[dict[str, Any]]]
 
 
 class Provider(Protocol):
@@ -37,7 +40,7 @@ SOURCE_ERRORS = (
 )
 
 
-def initialize(db: sqlite3.Connection):
+def initialize(db: sqlite3.Connection) -> None:
     db.executescript("""
     CREATE TABLE IF NOT EXISTS registry_links (
         provider TEXT, owner TEXT, repo INTEGER, name TEXT, packages TEXT,
@@ -51,13 +54,13 @@ def initialize(db: sqlite3.Connection):
     """)
 
 
-def overrides(home: Path, provider: Provider):
+def overrides(home: Path, provider: Provider) -> dict[str, list[str]]:
     file = home / "registries.toml"
     if not file.exists():
         return {}
     try:
         table = tomllib.loads(file.read_text(encoding="utf-8")).get(provider.key, {})
-        result = {}
+        result: dict[str, list[str]] = {}
         for key, values in table.items():
             if not isinstance(values, list) or key.count("/") != 1:
                 raise ValueError
@@ -71,7 +74,7 @@ def overrides(home: Path, provider: Provider):
         ) from None
 
 
-def public_client():
+def public_client() -> httpx.Client:
     # Authenticated GitHub clients must never cross the registry boundary.
     return httpx.Client(
         timeout=8,
@@ -80,19 +83,26 @@ def public_client():
     )
 
 
-def mappings(db, provider, client, snapshot, config, stamp):
+def mappings(
+    db: sqlite3.Connection,
+    provider: Provider,
+    client: httpx.Client | None,
+    snapshot: Snapshot,
+    config: dict[str, list[str]],
+    stamp: str,
+) -> tuple[dict[str, list[str]], list[str]]:
     """Only worker threads perform HTTP. All database access stays on the caller."""
     owner, _, repos = snapshot
-    saved = {
+    saved: dict[int, tuple[str, list[str], str, str]] = {
         repo: (name, json.loads(names), checked, state)
         for repo, name, names, checked, state in db.execute(
             "SELECT repo,name,packages,checked,state FROM registry_links WHERE provider=? AND owner=?",
             (provider.key, owner),
         )
     }
-    links = {}
-    warnings = []
-    pending = []
+    links: dict[str, list[str]] = {}
+    warnings: list[str] = []
+    pending: list[dict[str, Any]] = []
     for repo in repos:
         name = repo["name"]
         project = f"{owner}/{name}".lower()
@@ -110,11 +120,12 @@ def mappings(db, provider, client, snapshot, config, stamp):
             links[name] = []
         if client is not None:
             pending.append(repo)
-    if pending:
+    if pending and client is not None:
+        active_client = client
 
-        def lookup(repo):
+        def lookup(repo: dict[str, Any]) -> list[str] | None:
             try:
-                return provider.discover(client, f"{owner}/{repo['name']}")
+                return provider.discover(active_client, f"{owner}/{repo['name']}")
             except SOURCE_ERRORS:
                 return None
 
@@ -142,7 +153,14 @@ def mappings(db, provider, client, snapshot, config, stamp):
     return links, warnings
 
 
-def collect_series(db, provider, client, package, metric, stamp):
+def collect_series(
+    db: sqlite3.Connection,
+    provider: Provider,
+    client: httpx.Client,
+    package: str,
+    metric: str,
+    stamp: str,
+) -> str | None:
     key = (provider.key, package, metric)
     # Reserve this endpoint before the request so concurrent watch/sync jobs
     # cannot issue duplicate requests. Never hold a write lock during HTTP.
@@ -192,13 +210,20 @@ def collect_series(db, provider, client, package, metric, stamp):
     return state
 
 
-def sync(db, provider, client, snapshot, home, today):
+def sync(
+    db: sqlite3.Connection,
+    provider: Provider,
+    client: httpx.Client | None,
+    snapshot: Snapshot,
+    home: Path,
+    today: date,
+) -> tuple[dict[str, list[str]], list[str]]:
     config = overrides(home, provider)
     stamp = today.isoformat()
     links, warnings = mappings(db, provider, client, snapshot, config, stamp)
     if client is None:
         return links, warnings
-    seen = set()
+    seen: set[tuple[str, str]] = set()
     for name, dimension, state in db.execute(
         "SELECT package,metric,state FROM registry_checks WHERE provider=? AND checked=?",
         (provider.key, stamp),
@@ -219,24 +244,24 @@ def sync(db, provider, client, snapshot, home, today):
 
 
 def report(
-    db,
-    provider,
-    links,
-    projects,
-    metric,
-    days,
-    today,
-    warnings,
-    start_date=None,
-    end_date=None,
-):
+    db: sqlite3.Connection,
+    provider: Provider,
+    links: dict[str, list[str]],
+    projects: Sequence[dict[str, Any]],
+    metric: str,
+    days: int | None,
+    today: date,
+    warnings: list[str],
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> dict[str, Any]:
     """Use one shared reporting cutoff, even if some packages lag behind."""
-    mapped = {}
+    mapped: dict[str, list[str]] = {}
     for project in projects:
         for package in links[project["name"]]:
             mapped.setdefault(package, []).append(project["name"])
-    packages = []
-    latest = None
+    packages: list[dict[str, Any]] = []
+    latest: str | None = None
     for package, repos in mapped.items():
         key = (provider.key, package, metric)
         check = db.execute(
@@ -275,8 +300,8 @@ def report(
         span = 30 if days is None else days
         start = (end - timedelta(days=span - 1)).isoformat() if span else "0001-01-01"
     for item in packages:
-        daily = {}
-        totals = Counter()
+        daily: dict[str, dict[str, int]] = {}
+        totals: Counter[str] = Counter()
         for day, label, n in db.execute(
             """SELECT day,label,downloads FROM registry_counts
             WHERE provider=? AND package=? AND metric=? AND day BETWEEN ? AND ?
@@ -306,7 +331,7 @@ def report(
                 }
         if days is None:
 
-            def recent(length, series=values):
+            def recent(length: int, series: dict[str, int] = values) -> int | None:
                 first = (end - timedelta(days=length - 1)).isoformat()
                 counts = [n for d, n in series.items() if d >= first]
                 return sum(counts) if counts else None

@@ -5,12 +5,13 @@ import stat
 import sys
 import tempfile
 import time
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext, redirect_stderr
 from datetime import UTC, date, datetime, timedelta
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, TypeVar, overload
 
 import httpx
 import typer
@@ -28,9 +29,10 @@ from .schedule import (
 from .schedule import schedule as configure
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+_T = TypeVar("_T")
 
 
-def _version_callback(value: bool):
+def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"kleio {__version__}")
         raise typer.Exit()
@@ -92,7 +94,15 @@ def _parse_iso_date(value: str, flag: str) -> date:
         raise RuntimeError(f"Invalid {flag} date {value!r}. Use YYYY-MM-DD.") from None
 
 
-def choose(options, default=None):
+@overload
+def choose(options: Mapping[_T, Any], default: _T) -> _T: ...
+
+
+@overload
+def choose(options: Mapping[_T, Any], default: _T | None = None) -> _T | None: ...
+
+
+def choose(options: Mapping[_T, Any], default: _T | None = None) -> _T | None:
     chosen = [key for key, value in options.items() if value]
     if len(chosen) > 1:
         raise RuntimeError("Choose one period, one view and one output format.")
@@ -100,22 +110,22 @@ def choose(options, default=None):
 
 
 def read(
-    db,
-    refresh,
-    days,
-    repo,
-    kind,
-    registry=None,
-    metric="downloads",
-    offline=False,
-    watch=False,
-    start_date=None,
-    end_date=None,
-    sort="clones",
-    top=None,
-    no_forks=False,
-    no_archived=False,
-):
+    db: sqlite3.Connection,
+    refresh: bool,
+    days: int | None,
+    repo: str | Sequence[str] | None,
+    kind: str | None,
+    registry: str | None = None,
+    metric: str = "downloads",
+    offline: bool = False,
+    watch: bool = False,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    sort: str = "clones",
+    top: int | None = None,
+    no_forks: bool = False,
+    no_archived: bool = False,
+) -> dict[str, Any]:
     sort_key = history.validate_report_options(sort, top)
     if offline and (refresh or kind in ("people", "releases")):
         raise RuntimeError(
@@ -193,9 +203,12 @@ def read(
         if registry:
             data["registry"] = registry
             if start_date is None and end_date is None:
-                data["period"] = {0: "All recorded", 1: "Today"}.get(
-                    days, f"{days or 30} days"
-                )
+                if days == 0:
+                    data["period"] = "All recorded"
+                elif days == 1:
+                    data["period"] = "Today"
+                else:
+                    data["period"] = f"{days or 30} days"
             return data
     raw = {p["name"]: p for p in snap[2]}
     if len(data["projects"]) == 1 and not kind:
@@ -213,11 +226,11 @@ def read(
         }[kind]
         since = None
         if kind == "people" and (days or start_date is not None):
-            since = (
-                start_date.isoformat()
-                if start_date is not None
-                else (today_date - timedelta(days=days - 1)).isoformat()
-            )
+            if start_date is not None:
+                since = start_date.isoformat()
+            else:
+                assert days is not None
+                since = (today_date - timedelta(days=days - 1)).isoformat()
             data["columns"].append("date")
             if end_date is not None:
                 data["scope"] = (
@@ -229,7 +242,7 @@ def read(
             until_iso = end_date.isoformat() if end_date is not None else None
             with github.connect() as client, ThreadPoolExecutor(4) as pool:
 
-                def fetch(r):
+                def fetch(r: dict[str, Any]) -> list[dict[str, Any]]:
                     items = github.details(
                         client, data["owner"], r["name"], kind, since
                     )
@@ -421,7 +434,7 @@ def _run_doctor(home: Path, console: Console) -> int:
 
 
 @contextmanager
-def _sync_stderr(home: Path, enabled: bool):
+def _sync_stderr(home: Path, enabled: bool) -> Iterator[None]:
     if not enabled or isinstance(sys.stderr, TimestampedStream):
         yield
         return
@@ -443,7 +456,7 @@ def _sync_stderr(home: Path, enabled: bool):
                     raise typer.Exit(1) from None
 
 
-def data_home():
+def data_home() -> Path:
     default = Path.home() / ".local" / "share" / "kleio"
     if os.name == "nt":
         default = (
@@ -513,7 +526,7 @@ def main(
         False, "--offline", help="Show saved local history without network requests."
     ),
     sync: bool = typer.Option(False, "--sync", help="Collect all projects silently."),
-    schedule: str = typer.Option(
+    schedule: str | None = typer.Option(
         None, help="macOS and Windows · hourly, 6h, daily, status or off."
     ),
     watch: bool = typer.Option(
@@ -522,7 +535,7 @@ def main(
     json: bool = typer.Option(False, "--json"),
     csv: bool = typer.Option(False, "--csv"),
     markdown: bool = typer.Option(False, "--markdown"),
-    export_format: str = typer.Option(None, "--export", metavar="json|csv|md"),
+    export_format: str | None = typer.Option(None, "--export", metavar="json|csv|md"),
     output_path: Annotated[
         Path | None,
         typer.Option(
@@ -572,7 +585,7 @@ def main(
         is_eager=True,
         help="Show the version and exit.",
     ),
-):
+) -> None:
     """Kleio · GitHub traffic, package downloads and local history. Periods use UTC calendar days."""
     home = data_home()
     console = Console(

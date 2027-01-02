@@ -1,5 +1,6 @@
 from importlib.metadata import PackageNotFoundError, version
 
+__version__: str
 try:
     __version__ = version("kleio-cli")
 except PackageNotFoundError:
