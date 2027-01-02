@@ -8,14 +8,14 @@ import time
 from pathlib import Path
 
 
-def open_readonly(path):
-    path = Path(path).absolute()
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or path.is_symlink():
+def open_readonly(path: str | os.PathLike[str]) -> sqlite3.Connection:
+    resolved = Path(path).absolute()
+    info = resolved.lstat()
+    if not stat.S_ISREG(info.st_mode) or resolved.is_symlink():
         raise RuntimeError("History requires an existing regular database file.")
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_nlink != 1):
         raise RuntimeError("History requires a regular file owned by this user.")
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=15)
+    db = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True, timeout=15)
     try:
         db.execute("PRAGMA trusted_schema=OFF")
     except BaseException:
@@ -24,12 +24,12 @@ def open_readonly(path):
     return db
 
 
-def integrity_check(db):
+def integrity_check(db: sqlite3.Connection) -> None:
     if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
         raise RuntimeError("SQLite quick_check failed.")
 
 
-def backup(db, destination):
+def backup(db: sqlite3.Connection, destination: str | os.PathLike[str]) -> None:
     """Publish a checked snapshot without replacing an existing destination.
 
     The destination directory must already exist, be trusted and remain stable.
@@ -58,7 +58,7 @@ def backup(db, destination):
             target.execute("PRAGMA trusted_schema=OFF")
             deadline = time.monotonic() + 30
 
-            def progress(status, remaining, total):
+            def progress(status: int, remaining: int, total: int) -> None:
                 if status != sqlite3.SQLITE_DONE and time.monotonic() >= deadline:
                     raise TimeoutError("SQLite backup exceeded its time budget.")
 

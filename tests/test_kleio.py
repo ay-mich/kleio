@@ -1855,3 +1855,9 @@ def test_cli_sync_timestamps_stderr_and_caps_existing_sync_log(
         err,
     )
     assert log_path.stat().st_size <= schedule.MAX_SYNC_LOG_BYTES
+
+
+def test_py_typed_marker_present():
+    from importlib.resources import files
+
+    assert files("kleio").joinpath("py.typed").is_file()

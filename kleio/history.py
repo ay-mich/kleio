@@ -2,19 +2,30 @@ import json
 import os
 import sqlite3
 import stat
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, overload
 
 from .backup import backup as backup
 from .backup import integrity_check as integrity_check
 from .backup import open_readonly as open_readonly
 
 
-def _utc_date(value):
+def _utc_date(value: str | datetime) -> date:
     dt = datetime.fromisoformat(value) if isinstance(value, str) else value
     return (dt.astimezone(UTC) if dt.tzinfo else dt).date()
 
 
-def _to_date(value):
+@overload
+def _to_date(value: None) -> None: ...
+
+
+@overload
+def _to_date(value: str | date | datetime) -> date: ...
+
+
+def _to_date(value: str | date | datetime | None) -> date | None:
     if value is None or (isinstance(value, date) and not isinstance(value, datetime)):
         return value
     if isinstance(value, datetime):
@@ -22,7 +33,9 @@ def _to_date(value):
     return date.fromisoformat(value)
 
 
-def _window_days(end_day, minimum="0001-01-01", maximum="9999-12-31"):
+def _window_days(
+    end_day: date, minimum: str = "0001-01-01", maximum: str = "9999-12-31"
+) -> list[str]:
     return [
         day
         for i in range(13, -1, -1)
@@ -42,7 +55,7 @@ SORT_FIELDS = (
 )
 
 
-def validate_report_options(sort="clones", top=None):
+def validate_report_options(sort: str = "clones", top: int | None = None) -> str:
     sort_key = sort.strip().lower() if isinstance(sort, str) else ""
     if sort_key not in SORT_FIELDS:
         raise RuntimeError(
@@ -55,11 +68,11 @@ def validate_report_options(sort="clones", top=None):
     return sort_key
 
 
-def _zero_day():
+def _zero_day() -> dict[str, int | None]:
     return {"views": 0, "visitors": 0, "clones": 0, "cloners": 0}
 
 
-def database(path):
+def database(path: Path) -> sqlite3.Connection:
     if path.parent.is_symlink():
         raise RuntimeError("Refusing to use a symlink as the history directory.")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -104,7 +117,12 @@ def database(path):
     return db
 
 
-def save(db, owner, projects, now):
+def save(
+    db: sqlite3.Connection,
+    owner: str,
+    projects: Sequence[dict[str, Any]],
+    now: datetime,
+) -> None:
     sync_day = _utc_date(now)
     window = _window_days(sync_day)
     with db:
@@ -146,25 +164,26 @@ def save(db, owner, projects, now):
                     )
 
 
-def load(db):
+def load(db: sqlite3.Connection) -> tuple[str, str, list[dict[str, Any]]] | None:
     row = db.execute("SELECT owner,stamp,payload FROM latest").fetchone()
     if row:
         return row[0], row[1], json.loads(row[2])
+    return None
 
 
 def report(
-    db,
-    snapshot,
-    days,
-    today,
-    repo=None,
-    sort="clones",
-    top=None,
-    no_forks=False,
-    no_archived=False,
-    start_date=None,
-    end_date=None,
-):
+    db: sqlite3.Connection,
+    snapshot: tuple[str, str, Sequence[dict[str, Any]]],
+    days: int | None,
+    today: date,
+    repo: str | Sequence[str] | None = None,
+    sort: str = "clones",
+    top: int | None = None,
+    no_forks: bool = False,
+    no_archived: bool = False,
+    start_date: date | str | None = None,
+    end_date: date | str | None = None,
+) -> dict[str, Any]:
     sort_key = validate_report_options(sort, top)
     owner, stamp, projects = snapshot
     start_date = _to_date(start_date)
@@ -180,10 +199,10 @@ def report(
         requested = [repo] if isinstance(repo, str) else list(repo)
         if requested:
             by_lower = {p["name"].lower(): p for p in projects}
-            missing = []
-            seen_missing = set()
-            selected = []
-            seen_selected = set()
+            missing: list[str] = []
+            seen_missing: set[str] = set()
+            selected: list[dict[str, Any]] = []
+            seen_selected: set[str] = set()
             for name in requested:
                 key = name.lower()
                 match = by_lower.get(key)
@@ -223,7 +242,7 @@ def report(
         else None
     )
     use_github_window = days is None and not has_range
-    rows = []
+    rows: list[dict[str, Any]] = []
     for p in projects:
         has_views = p.get("views") is not None
         has_clones = p.get("clones") is not None
@@ -277,7 +296,7 @@ def report(
                 row[u] = None
                 row[m + "_days"] = 0
                 continue
-            vals = [d[m] for d in daily.values() if d.get(m) is not None]
+            vals = [v for d in daily.values() if (v := d.get(m)) is not None]
             row[m] = p[m]["count"] if use_github_window else sum(vals) if vals else None
             row[u] = (
                 p[m]["uniques"]

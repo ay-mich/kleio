@@ -48,6 +48,9 @@ jobs:
         run: |
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
+      - name: Type check
+        if: runner.os == 'Linux' && matrix.python == '3.15'
+        run: uv run --no-sync mypy kleio
       - name: Audit dependencies (advisory)
         id: audit
         if: runner.os == 'Linux' && matrix.python == '3.15'

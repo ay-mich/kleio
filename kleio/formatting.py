@@ -1,29 +1,32 @@
 """Formatting shared by GitHub and package reports."""
 
 import re
+from collections.abc import Sequence
+from typing import Any
 
 from rich import box
+from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
 
-def clean(value):
+def clean(value: str) -> str:
     """Keep untrusted labels on one line and remove terminal control characters."""
     return re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", value)
 
 
-def csv_value(value):
+def csv_value(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     value = clean(value)
     return "'" + value if value.lstrip().startswith(("=", "-", "+", "@")) else value
 
 
-def num(n):
+def num(n: object) -> str:
     return "—" if n is None else f"{n:,}" if isinstance(n, int) else str(n)
 
 
-def spark(values, width):
+def spark(values: Sequence[int | float | None], width: int) -> str:
     if not values:
         return "—"
     size = max(1, (len(values) + width - 1) // width)
@@ -36,7 +39,9 @@ def spark(values, width):
     )
 
 
-def table(console, fields, rows):
+def table(
+    console: Console, fields: Sequence[str], rows: Sequence[Sequence[Any]]
+) -> None:
     t = Table(
         box=box.SIMPLE_HEAD,
         padding=(0, 1),

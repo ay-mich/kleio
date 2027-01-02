@@ -8,6 +8,7 @@ uv run kleio --help
 uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy kleio
 uv audit --locked
 uv build --no-sources
 ```

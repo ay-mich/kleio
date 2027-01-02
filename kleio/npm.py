@@ -5,8 +5,10 @@ import re
 from datetime import date
 from urllib.parse import urlsplit
 
+import httpx
 
-def normalize(name):
+
+def normalize(name: str) -> str:
     if not isinstance(name, str):
         raise ValueError("Invalid npm package name")
     value = name.lower()
@@ -19,11 +21,11 @@ def normalize(name):
     return value
 
 
-def encode(package):
+def encode(package: str) -> str:
     return normalize(package).replace("/", "%2F")
 
 
-def matches(url, project):
+def matches(url: object, project: str) -> bool:
     if not isinstance(url, str):
         return False
     value = url.strip()
@@ -41,12 +43,14 @@ def matches(url, project):
 
 
 class Npm:
-    key = "npm"
-    dimensions = {"downloads": "last-year"}
-    normalize = staticmethod(normalize)
+    key: str = "npm"
+    dimensions: dict[str, str] = {"downloads": "last-year"}
+
+    def normalize(self, name: str) -> str:
+        return normalize(name)
 
     @staticmethod
-    def discover(client, project):
+    def discover(client: httpx.Client, project: str) -> list[str]:
         # Never execute code from the repository or trust a name match alone.
         if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", project):
             raise ValueError("Invalid repository")
@@ -83,7 +87,9 @@ class Npm:
             return [package]
         return []
 
-    def fetch(self, client, package, dimension):
+    def fetch(
+        self, client: httpx.Client, package: str, dimension: str
+    ) -> dict[str, dict[str, int]]:
         target = normalize(package)
         period = self.dimensions[dimension]
         response = client.get(
@@ -99,7 +105,7 @@ class Npm:
             or not isinstance(payload["downloads"], list)
         ):
             raise ValueError("Unexpected npm downloads response")
-        series = {}
+        series: dict[str, dict[str, int]] = {}
         for row in payload["downloads"]:
             if not isinstance(row, dict):
                 raise ValueError("Unexpected npm downloads response")

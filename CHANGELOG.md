@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Python 3.11+ type annotations across `kleio`, ship the `kleio/py.typed` PEP 561 marker in the package wheel, and run `mypy kleio` in CI.
 - Support comparing multiple named repositories in one command (`kleio orbit lumen`), preserving single-project detail panels for one repository and naming missing projects on unknown inputs.
 - Add Markdown table export (`--markdown` / `--export md`) with pipe and control-character escaping, plus atomic symlink-safe `0o600` file output via `-o` / `--output` with automatic format inference.
 - Prefix scheduled `sync.log` error lines with UTC ISO timestamps and cap `sync.log` size at 512 KiB, and add `kleio --doctor` for offline storage, database integrity, auth source, and schedule diagnostics.

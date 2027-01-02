@@ -10,6 +10,7 @@ import tempfile
 from contextlib import redirect_stderr
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO
 
 from . import github
 
@@ -20,11 +21,11 @@ MAX_SYNC_LOG_BYTES = 512 * 1024
 _ISO_UTC_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s")
 
 
-def utc_timestamp():
+def utc_timestamp() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def validate_sync_log_path(path):
+def validate_sync_log_path(path: str | os.PathLike[str]) -> None:
     """Reject symlinked or non-regular sync log paths."""
     path = Path(path)
     if path.parent.is_symlink() or path.is_symlink():
@@ -42,22 +43,22 @@ def validate_sync_log_path(path):
 class TimestampedStream:
     """Line-buffered text stream wrapper that prefixes non-empty lines with UTC timestamps."""
 
-    def __init__(self, stream):
+    def __init__(self, stream: TextIO) -> None:
         self._stream = stream
         self._buffer = ""
 
     @property
-    def encoding(self):
+    def encoding(self) -> str:
         return getattr(self._stream, "encoding", "utf-8")
 
     @property
-    def errors(self):
+    def errors(self) -> str:
         return getattr(self._stream, "errors", "replace")
 
-    def isatty(self):
+    def isatty(self) -> bool:
         return False
 
-    def _write_line(self, line):
+    def _write_line(self, line: str) -> None:
         if not line:
             self._stream.write("\n")
             return
@@ -65,7 +66,7 @@ class TimestampedStream:
             line = f"{utc_timestamp()} {line}"
         self._stream.write(line + "\n")
 
-    def write(self, text):
+    def write(self, text: str) -> int:
         if not text:
             return 0
         self._buffer += text
@@ -74,14 +75,16 @@ class TimestampedStream:
             self._write_line(line)
         return len(text)
 
-    def flush(self):
+    def flush(self) -> None:
         if self._buffer:
             self._write_line(self._buffer)
             self._buffer = ""
         self._stream.flush()
 
 
-def trim_sync_log(path, max_bytes=MAX_SYNC_LOG_BYTES):
+def trim_sync_log(
+    path: str | os.PathLike[str], max_bytes: int = MAX_SYNC_LOG_BYTES
+) -> bool:
     """Cap sync.log to at most max_bytes, keeping the newest complete lines."""
     if max_bytes < 0:
         raise ValueError("max_bytes must be non-negative.")
@@ -121,14 +124,14 @@ def trim_sync_log(path, max_bytes=MAX_SYNC_LOG_BYTES):
     return True
 
 
-def seconds(value):
+def seconds(value: str) -> int:
     value = {"hourly": "1h", "daily": "24h"}.get(value, value)
     if not re.fullmatch(r"[1-9][0-9]?h", value) or int(value[:-1]) > 24:
         raise RuntimeError("Use hourly, 1h through 24h, daily, status or off.")
     return int(value[:-1]) * 3600
 
 
-def schedule(value, home):
+def schedule(value: str, home: Path) -> str:
     if sys.platform not in {"darwin", "win32"}:
         raise RuntimeError(
             "Built-in scheduling supports macOS and Windows. Run kleio --sync from your scheduler."
@@ -163,7 +166,7 @@ def schedule(value, home):
     return backend(value, home, gh, interval)
 
 
-def _write_agent(payload):
+def _write_agent(payload: bytes) -> None:
     """Replace atomically, without following a symlink at the target."""
     AGENT.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=AGENT.parent, delete=False) as temp:
@@ -175,10 +178,10 @@ def _write_agent(payload):
             Path(temp.name).unlink(missing_ok=True)
 
 
-def _mac(value, home, gh, interval):
+def _mac(value: str, home: Path, gh: str | None, interval: int) -> str:
     domain = f"gui/{os.getuid()}"
 
-    def ctl(*args):
+    def ctl(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/bin/launchctl", *args], check=False, capture_output=True, text=True
         )
@@ -233,8 +236,10 @@ def _mac(value, home, gh, interval):
         state = " · ".join(issues) if issues else "Enabled"
         repair = f" · Reconfigure with kleio --schedule {hours}h" if issues else ""
         return f"{state} · every {hours}h · {log}{repair}"
+    payload = b""
     if value != "off":
-        config = plistlib.dumps(
+        assert gh is not None
+        payload = plistlib.dumps(
             {
                 "Label": LABEL,
                 "StartInterval": interval,
@@ -261,7 +266,7 @@ def _mac(value, home, gh, interval):
         AGENT.unlink(missing_ok=True)
         return OFF
     try:
-        _write_agent(config)
+        _write_agent(payload)
         result = ctl("bootstrap", domain, str(AGENT))
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "Could not load schedule.")
@@ -303,7 +308,7 @@ if ($env:KLEIO_ACTION -eq 'status') {
 """
 
 
-def _windows(value, home, gh, interval):
+def _windows(value: str, home: Path, gh: str | None, interval: int) -> str:
     system = Path(os.environ["SystemRoot"]) / "System32"
     shell = system / "WindowsPowerShell/v1.0/powershell.exe"
     env = os.environ.copy()
@@ -311,6 +316,7 @@ def _windows(value, home, gh, interval):
         env.pop(key, None)
     env["KLEIO_ACTION"] = str(interval) if interval else value
     if interval:
+        assert gh is not None
         # Task Scheduler expands %variables% even without a command shell.
         if any("%" in path for path in (sys.executable, str(home), gh)):
             raise RuntimeError("Windows scheduled paths cannot contain %.")
@@ -336,7 +342,7 @@ def _windows(value, home, gh, interval):
     return OFF if value == "off" else f"Collection enabled every {interval // 3600}h"
 
 
-def _windows_sync(home, gh_dir):
+def _windows_sync(home: str, gh_dir: str) -> None:
     from .cli import app
 
     os.environ["KLEIO_HOME"] = home
